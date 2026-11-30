@@ -2271,17 +2271,29 @@ sub add_zone($) {
       $rec->{reversenet}=$new_net;
   }
 
+  db_begin();
+
   # the same zone may be stored with a trailing dot (IPv6 reverse zones
-  # created from a CIDR before cidr2arpa() dropped it)
+  # created from a CIDR before cidr2arpa() dropped it). zones_key covers
+  # only the literal name, so serialize add_zone() per server until the
+  # end of the transaction to make the check and the insert atomic (an
+  # advisory lock does not block other writes to zones, e.g. during a
+  # long import transaction).
   if ($rec->{server} =~ /^\d+$/ && defined $rec->{name}) {
     my @q;
-    db_query("SELECT id FROM zones WHERE server=$rec->{server} AND " .
-	     "rtrim(lower(name),'.')=rtrim(lower(" . db_encode_str($rec->{name}) .
-	     "),'.')", \@q);
-    return -201 if (@q > 0);
+    if (db_query("SELECT pg_advisory_xact_lock(hashtext('sauron.add_zone')," .
+		 "$rec->{server})", \@q) < 0 ||
+	db_query("SELECT id FROM zones WHERE server=$rec->{server} AND " .
+		 "rtrim(lower(name),'.')=rtrim(lower(" .
+		 db_encode_str($rec->{name}) . "),'.')", \@q) < 0) {
+      write2log("add_zone($rec->{name}): duplicate check failed: " .
+		db_lasterrormsg());
+      db_rollback();
+      return -1;
+    }
+    if (@q > 0) { db_rollback(); return -201; }
   }
 
-  db_begin();
   $res = add_record('zones',$rec);
   if ($res < 0) { db_rollback(); return -1; }
   $rec->{id}=$id=$res;

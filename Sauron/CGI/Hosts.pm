@@ -1270,6 +1270,13 @@ sub move_cname_alias($$$) {
   display_form($host,\%host_form);
 }
 
+# canonical form of an IP address for comparing (2001:DB8::1 = 2001:db8:0::1)
+sub _canonical_ip($) {
+  my ($ip) = @_;
+  my $obj = Net::IP->new($ip // '');
+  return ($obj ? lc($obj->ip()) : lc($ip // ''));
+}
+
 sub menu_handler {
   my($state,$perms) = @_;
 
@@ -1822,6 +1829,14 @@ sub menu_handler {
 	  }
 
 	  if ($host{type}==1 || $host{type}==101) {
+	    # the same address may also be entered twice in this form
+	    my %ip_count;
+	    for $i (1..($#{$host{ip}})) {
+	      next if (($host{ip}[$i][4] // 0) == -1);
+	      $ip_count{_canonical_ip($host{ip}[$i][1])}++;
+	    }
+	    my $allowdup = (param('h_ip_allowdup') &&
+			    check_perms('zone','RWX',1)==0);
 	    for $i (1..($#{$host{ip}})) {
 	      next if (($host{ip}[$i][4] // 0) == -1); # address being deleted
 	      #print "<p>check $i, $old_ips[$i], $host{ip}[$i][1]";
@@ -1830,13 +1845,11 @@ sub menu_handler {
 		       $host{ip}[$i][1]);
 		$update_ok=0;
 	      }
-	      if (($old_ips[$i] ne $host{ip}[$i][1]) &&
-		  ip_in_use($serverid,$host{ip}[$i][1])) {
+	      if (($old_ips[$i] ne $host{ip}[$i][1]) && !$allowdup &&
+		  ($ip_count{_canonical_ip($host{ip}[$i][1])} > 1 ||
+		   ip_in_use($serverid,$host{ip}[$i][1]))) {
 		alert2("IP number already in use: $host{ip}[$i][1]");
 		$update_ok=0;
-		$update_ok=1
-		  if (param('h_ip_allowdup') &&
-		      check_perms('zone','RWX',1)==0);
 	      }
 	    }
 
