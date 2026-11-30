@@ -4,7 +4,8 @@
 # zones_key covers only the literal (name,server) pair; add_zone() also
 # refuses the same name with/without the trailing dot or in another case
 # (IPv6 reverse zones were stored with a trailing dot by cidr2arpa()),
-# returning -201. Other servers are not affected.
+# returning -201. Other servers are not affected. copy_zone() does the
+# same check.
 #
 # Skipped unless SAURON_TEST_DSN is set:
 #   SAURON_TEST_DSN="dbi:Pg:dbname=sauron_test" prove -lv t/34-add-zone.t
@@ -70,8 +71,15 @@ is(zone($srvid, $v6, 1), -201,
    'IPv6 reverse zone stored with trailing dot refused');
 
 my @q;
+db_query("SELECT id FROM zones WHERE server=$srvid AND name='dup.example'", \@q);
+my $dupid = $q[0][0];
+is(copy_zone($dupid, $srvid, 'DUP.example.', 0), -201,
+   'copy_zone to an existing name (other case, trailing dot) refused');
+my $copyid = copy_zone($dupid, $srvid, 'dup-copy.example', 0);
+ok($copyid > 0, 'copy_zone to a new name works') or diag("res=$copyid");
+
 db_query("SELECT count(*) FROM zones WHERE server=$srvid", \@q);
-is($q[0][0], 2, 'no extra zones on the server');
+is($q[0][0], 3, 'no extra zones on the server');
 
 cleanup();
 done_testing();

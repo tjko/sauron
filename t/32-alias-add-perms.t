@@ -222,6 +222,7 @@ sub form_params {
 
 subtest 'Restricted edit: the same new IP twice needs RWX' => sub {
     my $submit = sub {
+        my $extra = (ref $_[0] ? shift : {});
         my (@ips) = @_;
         CGI::delete_all();
         CGI::param('menu', 'hosts');
@@ -249,6 +250,7 @@ subtest 'Restricted edit: the same new IP twice needs RWX' => sub {
             $n++;
         }
         CGI::param('h_ip_count', $n - 1);
+        CGI::param($_, $extra->{$_}) for (keys %$extra);
         CGI::param('h_submit', 'Update');
         return capture(sub {
             Sauron::CGI::Hosts::menu_handler(\%state, \%perms) });
@@ -268,6 +270,14 @@ subtest 'Restricted edit: the same new IP twice needs RWX' => sub {
 
     $out = $submit->('192.0.2.32');
     is($count->(), 2, 'RW: a new unique IP is saved') or diag($out);
+
+    set_perms('RWX', {});
+    $perms{net} = { 1 => ['192.0.2.0', '192.0.2.255'] };
+    $out = $submit->({ h_ip_allowdup => 'on' },
+                     '192.0.2.32', '192.0.2.33', '192.0.2.33');
+    like($out, qr/duplicate allowed\): 192\.0\.2\.33/,
+         'RWX with allow duplicate IPs: warned');
+    is($count->(), 4, 'RWX with allow duplicate IPs: saved') or diag($out);
 };
 
 cleanup();

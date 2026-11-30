@@ -693,7 +693,9 @@ sub menu_handler {
 	$|=1; # if ($frame_mode);
 	print p,"Copying zone...please wait few minutes (or hours :)";
 	$res=copy_zone($zoneid,$serverid,$data{name},1);
-    if ($res < 0) {
+    if ($res == -201) {
+	  alert1("Zone $data{name} already exists.");
+	} elsif ($res < 0) {
 	  alert1("Zone copy failed! ($res)");
 	} else {
 	  success1("Zone successfully copied (id=$res).");

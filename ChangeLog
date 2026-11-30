@@ -9,9 +9,10 @@
 	  the forward (A/AAAA) and reverse (PTR) record checked, also after
 	  correcting an invalid address. Users
 	  with RWX on the zone who get this form (no SRV flag) can choose
-	  'allow duplicate IPs' there, as when adding a host. Allowing a
-	  duplicate IP no longer overrides an address outside the user's
-	  networks in the same form [svamberg]
+	  'allow duplicate IPs' there, as when adding a host. An allowed
+	  duplicate IP is reported as a warning and no longer overrides
+	  other errors in the form (address outside the user's networks,
+	  empty required field) [svamberg]
 
 	- TTL_MIN_SEC defaults to 60 instead of 600, so the TTL of a host can
 	  be lowered e.g. to 300 or 60 before a migration; the limit applies
@@ -29,8 +30,9 @@
 	- addzone/cidr2arpa(): IPv6 reverse zones given as CIDR are stored
 	  without a trailing dot, as IPv4 ones (0.1.0.0.8.b.d.0.1.0.0.2.ip6.arpa,
 	  not ...ip6.arpa.). Zones created before keep their name; adding
-	  a zone that exists with or without the trailing dot fails
-	  (checked atomically, also when the check itself fails) [svamberg]
+	  or copying a zone to a name that exists with or without the
+	  trailing dot or in another case fails. The check is atomic with
+	  the insert, and a failed check aborts it [svamberg]
 
 	- moduser/modgroup: privilege flags TXT and CAA can be added
 	  (--add="flag,TXT"), they were rejected [svamberg]

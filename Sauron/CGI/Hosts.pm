@@ -1845,11 +1845,16 @@ sub menu_handler {
 		       $host{ip}[$i][1]);
 		$update_ok=0;
 	      }
-	      if (($old_ips[$i] ne $host{ip}[$i][1]) && !$allowdup &&
+	      if (($old_ips[$i] ne $host{ip}[$i][1]) &&
 		  ($ip_count{_canonical_ip($host{ip}[$i][1])} > 1 ||
 		   ip_in_use($serverid,$host{ip}[$i][1]))) {
-		alert2("IP number already in use: $host{ip}[$i][1]");
-		$update_ok=0;
+		if ($allowdup) {
+		  warning1("IP number already in use (duplicate allowed): " .
+			   $host{ip}[$i][1]);
+		} else {
+		  alert2("IP number already in use: $host{ip}[$i][1]");
+		  $update_ok=0;
+		}
 	      }
 	    }
 
