@@ -2256,6 +2256,30 @@ sub delete_zone($) {
     return 0;
 }
 
+# Returns -201 if a zone of the same name exists on the server, also with
+# or without the trailing dot or in another case (IPv6 reverse zones were
+# created from a CIDR with a trailing dot before cidr2arpa() dropped it),
+# -1 if the check fails and 0 otherwise. Call it inside the transaction
+# that adds the zone: zones_key covers only the literal name, so the lock
+# serializes adding zones per server until the end of the transaction to
+# make the check and the insert atomic (an advisory lock does not block
+# other writes to zones, e.g. during a long import transaction).
+sub _zone_name_taken($$) {
+  my($serverid,$name) = @_;
+  my @q;
+
+  return 0 unless ($serverid =~ /^\d+$/ && defined $name);
+  if (db_query("SELECT pg_advisory_xact_lock(hashtext('sauron.add_zone')," .
+	       "$serverid)", \@q) < 0 ||
+      db_query("SELECT id FROM zones WHERE server=$serverid AND " .
+	       "rtrim(lower(name),'.')=rtrim(lower(" .
+	       db_encode_str($name) . "),'.')", \@q) < 0) {
+    write2log("zone '$name': duplicate check failed: " . db_lasterrormsg());
+    return -1;
+  }
+  return (@q > 0 ? -201 : 0);
+}
+
 sub add_zone($) {
   my($rec) = @_;
   my($new_net,$res,$id,$hid,$transfer_src);
@@ -2272,6 +2296,9 @@ sub add_zone($) {
   }
 
   db_begin();
+  $res = _zone_name_taken($rec->{server},$rec->{name});
+  if ($res) { db_rollback(); return $res; }
+
   $res = add_record('zones',$rec);
   if ($res < 0) { db_rollback(); return -1; }
   $rec->{id}=$id=$res;
@@ -2389,6 +2416,8 @@ sub copy_zone($$$$) {
   $z{cdate}=time;
 
   db_begin();
+  $res = _zone_name_taken($serverid,$newname);
+  if ($res) { db_rollback(); return $res; }
   $newid=add_record('zones',\%z);
   if ($newid < 1) { db_rollback(); return -2; }
 

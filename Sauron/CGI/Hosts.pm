@@ -521,8 +521,15 @@ my %restricted_host_form = (
   {ftype=>1, tag=>'domain', name=>'Hostname', type=>'domain', maxlen=>400,
    conv=>'L', len=>64},
   {ftype=>4, tag=>'fqdn', name=>'FQDN', title=>'Fully Qualified Domain Name'}, # ****
+  # RW users may add and remove addresses of a host (IPv4 and IPv6); every
+  # address is still checked against the allowed ranges on submit and
+  # duplicate IPs need RWX (no_allowdup is reset per user in the edit
+  # handler). Forward/reverse flags stay as they are (new
+  # addresses get both). Glue records keep the fully restricted list.
+  {ftype=>5, tag=>'ip', name=>'IP address', no_allowdup=>1, fixed_flags=>1,
+   len=>39, iff=>['type','(1|101)']},
   {ftype=>5, tag=>'ip', name=>'IP address', restricted_mode=>1, len=>39,
-   iff=>['type','([16]|101)']},
+   iff=>['type','6']},
 
 # {ftype=>1, tag=>'cname_txt', name=>'Static alias for', type=>'domain',
 #  len=>64, maxlen=>400, iff=>['type','4'], iff2=>['alias','-1']}, # maxlen added by TVu.
@@ -1263,6 +1270,13 @@ sub move_cname_alias($$$) {
   display_form($host,\%host_form);
 }
 
+# canonical form of an IP address for comparing (2001:DB8::1 = 2001:db8:0::1)
+sub _canonical_ip($) {
+  my ($ip) = @_;
+  my $obj = Net::IP->new($ip // '');
+  return ($obj ? lc($obj->ip()) : lc($ip // ''));
+}
+
 sub menu_handler {
   my($state,$perms) = @_;
 
@@ -1763,6 +1777,13 @@ sub menu_handler {
     my $hform=(check_perms('zone','RW',1) || check_perms('flags','SRV',1) ? # 2020-10-19 TVu
 	       \%restricted_host_form : \%host_form);
 
+    # Duplicate IPs are allowed with RWX on the zone (checked on submit),
+    # so offer the choice also in the restricted form.
+    my $no_allowdup = (check_perms('zone','RWX',1) ? 1 : 0);
+    for my $item (@{$restricted_host_form{data}}) {
+      $item->{no_allowdup} = $no_allowdup if (exists $item->{no_allowdup});
+    }
+
     # An ordinary user can't edit TTL if superuser has set a value, which is outside limits.
     # TVu 2021-02-15
     if (defined($host{'ttl'}) && $host{'ttl'} > 0 &&
@@ -1808,7 +1829,16 @@ sub menu_handler {
 	  }
 
 	  if ($host{type}==1 || $host{type}==101) {
+	    # the same address may also be entered twice in this form
+	    my %ip_count;
 	    for $i (1..($#{$host{ip}})) {
+	      next if (($host{ip}[$i][4] // 0) == -1);
+	      $ip_count{_canonical_ip($host{ip}[$i][1])}++;
+	    }
+	    my $allowdup = (param('h_ip_allowdup') &&
+			    check_perms('zone','RWX',1)==0);
+	    for $i (1..($#{$host{ip}})) {
+	      next if (($host{ip}[$i][4] // 0) == -1); # address being deleted
 	      #print "<p>check $i, $old_ips[$i], $host{ip}[$i][1]";
 	      if (check_perms('ip',$host{ip}[$i][1],1)) {
 		alert2("Invalid IP number: outside allowed range(s) " .
@@ -1816,12 +1846,15 @@ sub menu_handler {
 		$update_ok=0;
 	      }
 	      if (($old_ips[$i] ne $host{ip}[$i][1]) &&
-		  ip_in_use($serverid,$host{ip}[$i][1])) {
-		alert2("IP number already in use: $host{ip}[$i][1]");
-		$update_ok=0;
-		$update_ok=1
-		  if (param('h_ip_allowdup') &&
-		      check_perms('zone','RWX',1)==0);
+		  ($ip_count{_canonical_ip($host{ip}[$i][1])} > 1 ||
+		   ip_in_use($serverid,$host{ip}[$i][1]))) {
+		if ($allowdup) {
+		  warning1("IP number already in use (duplicate allowed): " .
+			   $host{ip}[$i][1]);
+		} else {
+		  alert2("IP number already in use: $host{ip}[$i][1]");
+		  $update_ok=0;
+		}
 	      }
 	    }
 

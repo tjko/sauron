@@ -8,6 +8,9 @@
 # - the Hosts 'Add' handler (sub=add&type=N) requires the type's flag from
 #   RW users; Delegations, Glue records and reservations need the flag
 #   (or authorization level) also with RWX.
+# - the restricted host edit form (users without the SRV flag) offers
+#   'allow duplicate IPs' only with RWX, which the submit check requires;
+#   the same new address entered twice counts as a duplicate.
 #
 # Skipped unless SAURON_TEST_DSN is set:
 #   SAURON_TEST_DSN="dbi:Pg:dbname=sauron_test" prove -lv t/32-alias-add-perms.t
@@ -165,6 +168,116 @@ subtest "check_perms('hostflag')" => sub {
     is(Sauron::CGI::Utils::check_perms('hostflag', 'MX', 1), 0, 'RW+flag: allowed');
     set_perms('R', { MX => 1 });
     is(Sauron::CGI::Utils::check_perms('hostflag', 'MX', 1), 1, 'R+flag: denied');
+};
+
+subtest 'Restricted edit form: allow duplicate IPs only with RWX' => sub {
+    my $edit_form = sub {
+        CGI::delete_all();
+        CGI::param('menu', 'hosts');
+        CGI::param('sub', 'Edit');
+        CGI::param('h_id', $hostid);
+        return capture(sub {
+            Sauron::CGI::Hosts::menu_handler(\%state, \%perms) });
+    };
+    set_perms('RW', {});
+    $out = $edit_form->();
+    like($out, qr/restricted edit/, 'RW: restricted form shown');
+    unlike($out, qr/allow duplicate IPs/, 'RW: no allow duplicate IPs');
+    set_perms('RWX', {});
+    $out = $edit_form->();
+    like($out, qr/restricted edit/, 'RWX without SRV: restricted form shown');
+    like($out, qr/allow duplicate IPs/, 'RWX: allow duplicate IPs offered');
+    set_perms('RW', {});
+    unlike($edit_form->(), qr/allow duplicate IPs/,
+           'RW after RWX request: still hidden');
+};
+
+# fields of a rendered form as CGI parameters (inputs, checked boxes,
+# selected options)
+sub form_params {
+    my ($html) = @_;
+    my @p;
+    while ($html =~ /<input\b([^>]*)>/gi) {
+        my $a = $1;
+        my ($type) = $a =~ /type="([^"]*)"/i;
+        my ($name) = $a =~ /name="([^"]*)"/i;
+        my ($value) = $a =~ /value="([^"]*)"/i;
+        next unless (defined $name);
+        $type = lc($type // 'text');
+        next if ($type eq 'submit' || $type eq 'button' || $type eq 'reset');
+        next if ($type =~ /^(checkbox|radio)$/ && $a !~ /\bchecked\b/i);
+        push @p, [$name, $value // ($type eq 'checkbox' ? 'on' : '')];
+    }
+    while ($html =~ /<select\b[^>]*name="([^"]*)"[^>]*>(.*?)<\/select>/gsi) {
+        my ($name, $opts) = ($1, $2);
+        my ($sel) = $opts =~ /<option\b[^>]*selected[^>]*value="([^"]*)"/i;
+        ($sel) = $opts =~ /<option\b[^>]*value="([^"]*)"[^>]*selected/i
+            unless (defined $sel);
+        ($sel) = $opts =~ /<option\b[^>]*value="([^"]*)"/i
+            unless (defined $sel);
+        push @p, [$name, $sel] if (defined $sel);
+    }
+    return @p;
+}
+
+subtest 'Restricted edit: the same new IP twice needs RWX' => sub {
+    my $submit = sub {
+        my $extra = (ref $_[0] ? shift : {});
+        my (@ips) = @_;
+        CGI::delete_all();
+        CGI::param('menu', 'hosts');
+        CGI::param('sub', 'Edit');
+        CGI::param('h_id', $hostid);
+        my %p = map { $_->[0] => $_->[1] }
+            form_params(capture(sub {
+                Sauron::CGI::Hosts::menu_handler(\%state, \%perms) }));
+        CGI::delete_all();
+        CGI::param($_, $p{$_})
+            for (grep { !/^h_ip_\d+_(?!id$)/ } keys %p);
+        # required host fields (the form reads %SAURON_RHF when loaded)
+        my %fill = (h_huser => 'u', h_dept => 'd', h_location => 'l',
+                    h_email => 'u@example.org', h_info => 'i',
+                    h_ether => '00005E005301', h_asset_id => 'a',
+                    h_model => 'm', h_serial => 's', h_misc => 'x');
+        for (keys %fill) {
+            CGI::param($_, $fill{$_}) if (($p{$_} // '') eq '');
+        }
+        my $n = 1;
+        for my $ip ('192.0.2.20', @ips) {
+            CGI::param("h_ip_${n}_1", $ip);
+            CGI::param("h_ip_${n}_2", 'on');
+            CGI::param("h_ip_${n}_3", 'on');
+            $n++;
+        }
+        CGI::param('h_ip_count', $n - 1);
+        CGI::param($_, $extra->{$_}) for (keys %$extra);
+        CGI::param('h_submit', 'Update');
+        return capture(sub {
+            Sauron::CGI::Hosts::menu_handler(\%state, \%perms) });
+    };
+    my $count = sub {
+        my @q;
+        db_query("SELECT count(*) FROM a_entries WHERE host=$hostid", \@q);
+        return $q[0][0];
+    };
+
+    set_perms('RW', {});
+    $perms{net} = { 1 => ['192.0.2.0', '192.0.2.255'] };
+    $out = $submit->('192.0.2.31', '192.0.2.31');
+    like($out, qr/IP number already in use: 192\.0\.2\.31/,
+         'RW: same new IP twice rejected');
+    is($count->(), 1, 'RW: nothing saved');
+
+    $out = $submit->('192.0.2.32');
+    is($count->(), 2, 'RW: a new unique IP is saved') or diag($out);
+
+    set_perms('RWX', {});
+    $perms{net} = { 1 => ['192.0.2.0', '192.0.2.255'] };
+    $out = $submit->({ h_ip_allowdup => 'on' },
+                     '192.0.2.32', '192.0.2.33', '192.0.2.33');
+    like($out, qr/duplicate allowed\): 192\.0\.2\.33/,
+         'RWX with allow duplicate IPs: warned');
+    is($count->(), 4, 'RWX with allow duplicate IPs: saved') or diag($out);
 };
 
 cleanup();
