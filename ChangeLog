@@ -4,8 +4,9 @@
 	  (U7), as RW users may add addresses; the lab seed makes DUID
 	  optional for lab users. Admin tasks are renumbered A1-A6 (were
 	  A2-A7) and the TTL task lowers the TTL to 300 s (TTL_MIN_SEC is 60
-	  by default). Check progress again after the update: the old A1 is
-	  now U7 [svamberg]
+	  by default). Reset a running lab after the update (docker compose
+	  ... down -v, see lab/README.md): the seed does not change loaded
+	  lab data, so 'user' could not save the IPv6 address [svamberg]
 
 	- Web UI: users with RW permission (restricted host form) may add and
 	  remove IP addresses of a host, e.g. an IPv6 address next to IPv4;
