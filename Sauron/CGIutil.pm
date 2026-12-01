@@ -384,7 +384,9 @@ sub form_check_field($$$) {
     return 'Empty field not allowed (if IPv6 address is entered)!'
 	if $value =~ /^\s*$/ and !$empty and ((!$inetFamily4 and !$inetFamily6) || $inetFamily6);
     return 'Empty DUID required! (IPv6 address not set)' if $value !~ /^\s*$/ and $inetFamily4 and !$inetFamily6;
-    return 'Valid DUID required!' if ($value !~ /^([0-9A-Fa-f]{24,40})$/ and $inetFamily6 and !$empty);
+    # also when DUID is optional: a value that is given must be valid
+    return 'Valid DUID required!'
+      if ($value !~ /^\s*$/ and $value !~ /^([0-9A-Fa-f]{24,40})$/ and $inetFamily6);
   } elsif ($type eq 'iaid') {
     return 'Empty IAID required! (IPv6 address not set)' if $value !~ /^\s*$/ and !$inetFamily6;
     return 'IAID can\'t be used without DUID' if $value !~ /^\s*$/ and $inetFamily6 and !$formduid;
@@ -680,6 +682,18 @@ sub form_check_form($$$) {
       $rec->{type}=['int','cidr','int','int','int','text'] if ($type==12);
       $rec->{empty}=[0,1,1] if ($type==5);
       $rec->{empty}=[0,1,0,0,0,1] if ($type==12);
+      # an address typed into the empty row of an IP list is added as if
+      # 'Add' had been pressed (it was dropped silently)
+      if ($type==5 && !$rec->{restricted_mode}) {
+	my $c=param($p."_count");
+	$c=0 unless ($c > 0);
+	my $n=$p."_".($c+1);
+	if (param($n."_1") =~ /\S/ && !param($n."_id")) {
+	  param($p."_count",$c+1);
+	  param($n."_2",'on') unless (defined param($n."_2"));
+	  param($n."_3",'on') unless (defined param($n."_3"));
+	}
+      }
       $a=param($p."_count");
       $a=0 unless ($a > 0);
       for $j (1..$a) {
