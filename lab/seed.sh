@@ -98,8 +98,9 @@ run "$SAURON_HOME/modgroup" lab-users --add="net,lab+2001:db8:10:1::/64"
 run "$SAURON_HOME/modgroup" lab-users --add="flag,CNAME"
 run "$SAURON_HOME/modgroup" lab-users --add="flag,DHCP"
 # host fields required from restricted users (0 = required): keep only
-# 'User' (who the record is for), make Dept., Location and MAC optional
-for f in dept location ether; do
+# 'User' (who the record is for), make Dept., Location, MAC and DUID
+# optional (DUID is required for hosts with an IPv6 address, task U7)
+for f in dept location ether duid; do
   run "$SAURON_HOME/modgroup" lab-users --add="rhf,$f=1"
 done
 
@@ -112,7 +113,7 @@ run "$SAURON_HOME/moduser" "$ADMIN_USER" --set="zone,lab,lab.example"
 # the CLI tools above do not report failures reliably, check the result
 rights=$(q "SELECT count(*) FROM user_rights r JOIN user_groups g
             ON r.type=1 AND r.ref=g.id WHERE g.name='lab-users'")
-[ "$rights" -eq 10 ] || die "group lab-users has $rights privileges, expected 10"
+[ "$rights" -eq 11 ] || die "group lab-users has $rights privileges, expected 11"
 [ -n "$(q "SELECT 1 FROM users u JOIN user_rights r ON r.type=2 AND r.ref=u.id
            AND r.rtype=0 JOIN user_groups g ON g.id=r.rref
            WHERE u.username='$LAB_USER' AND g.name='lab-users'")" ] \

@@ -81,8 +81,7 @@ my $DS    = '12345 13 2 3f1a6c3e9b2d4f5a6b7c8d9e0f1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c
       expect_ptr($ip, "backup1.$Z");
     } },
 
-  # --------------------------------------------------------------- admin
-  { id => 'A1', role => 'admin',
+  { id => 'U7', role => 'user',
     title => { en => 'IPv6 address for web1', cs => 'IPv6 adresa pro web1' },
     check => sub {
       expect_only_rr("web1.$Z", 'AAAA', '2001:db8:10:1::160');
@@ -90,13 +89,14 @@ my $DS    = '12345 13 2 3f1a6c3e9b2d4f5a6b7c8d9e0f1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c
       expect_rr("web1.$Z", 'A', '192.0.2.160');
     } },
 
-  { id => 'A2', role => 'admin',
+  # --------------------------------------------------------------- admin
+  { id => 'A1', role => 'admin',
     title => { en => 'ACME DNS-01 challenge for web1', cs => 'ACME DNS-01 challenge pro web1' },
     check => sub {
       expect_only_rr("_acme-challenge.web1.$Z", 'TXT', $ACME);
     } },
 
-  { id => 'A3', role => 'admin',
+  { id => 'A2', role => 'admin',
     title => { en => 'Google verification TXT and CAA for lab.example',
                cs => 'Ověřovací TXT pro Google a CAA pro lab.example' },
     check => sub {
@@ -105,15 +105,15 @@ my $DS    = '12345 13 2 3f1a6c3e9b2d4f5a6b7c8d9e0f1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c
       expect_only_rr($Z, 'CAA', '0 issue "letsencrypt.org"');
     } },
 
-  { id => 'A4', role => 'admin',
-    title => { en => 'Lower TTL of monitoring to 600 s before migration',
-               cs => 'Snížení TTL monitoring na 600 s před migrací' },
+  { id => 'A3', role => 'admin',
+    title => { en => 'Lower TTL of monitoring to 300 s before migration',
+               cs => 'Snížení TTL monitoring na 300 s před migrací' },
     check => sub {
-      expect_ttl("monitoring.$Z", 'A', 600);
-      expect_ttl("monitoring.$Z", 'AAAA', 600);
+      expect_ttl("monitoring.$Z", 'A', 300);
+      expect_ttl("monitoring.$Z", 'AAAA', 300);
     } },
 
-  { id => 'A5', role => 'admin',
+  { id => 'A4', role => 'admin',
     title => { en => 'New zone shop.lab.example with mail records',
                cs => 'Nová zóna shop.lab.example s poštovními záznamy' },
     check => sub {
@@ -125,7 +125,7 @@ my $DS    = '12345 13 2 3f1a6c3e9b2d4f5a6b7c8d9e0f1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c
       expect_only_rr("selector1._domainkey.$s", 'TXT', $DKIM);
     } },
 
-  { id => 'A6', role => 'admin',
+  { id => 'A5', role => 'admin',
     title => { en => 'Delegate team.lab.example (NS, glue, DS)',
                cs => 'Delegace team.lab.example (NS, glue, DS)' },
     check => sub {
@@ -134,7 +134,7 @@ my $DS    = '12345 13 2 3f1a6c3e9b2d4f5a6b7c8d9e0f1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c
       expect_only_rr("team.$Z", 'DS', $DS);
     } },
 
-  { id => 'A7', role => 'admin',
+  { id => 'A6', role => 'admin',
     title => { en => 'New network 198.51.100.128/26 for the lab user',
                cs => 'Nová síť 198.51.100.128/26 pro uživatele labu' },
     check => sub {

@@ -98,12 +98,12 @@ my %SOLVE = (
     # delete_host() removes the CNAME aliases of the host too
     ok(delete_host(host_id('old-graylog')), 'delete old-graylog');
   },
-  A1 => sub {
+  U7 => sub {
     my $h = host('web1');
     add_row($h->{ip}, '2001:db8:10:1::160', 't', 't');
     ok(update_host($h), 'add IPv6 to web1');
   },
-  A2 => sub {
+  A1 => sub {
     ok(add_host({ zone => $zid, type => 13, domain => '_acme-challenge.web1',
                   txt_l => [['Text', 'Comments'], [0, $ACME, '', 2]] }),
        'add ACME TXT');
@@ -114,19 +114,19 @@ my %SOLVE = (
     ok(add_host({ zone => $zid, type => 1, domain => 'backup1', huser => 'Jan Novak',
                   ip => rows([$ip, 't', 't']) }), 'add backup1');
   },
-  A3 => sub {
+  A2 => sub {
     my %z;
     ok(get_zone($zid, \%z), 'get_zone');
     add_row($z{txt}, $GOOGLE, '');
     add_row($z{caa}, 0, 'issue', 'letsencrypt.org', '');
     ok(update_zone(\%z), 'update zone');
   },
-  A4 => sub {
+  A3 => sub {
     my $h = host('monitoring');
-    $h->{ttl} = 600;
+    $h->{ttl} = 300;
     ok(update_host($h), 'update monitoring');
   },
-  A5 => sub {
+  A4 => sub {
     my $s = "shop.$Z";
     my $id = ok(add_zone({ server => $sid, name => $s, type => 'M',
                            reverse => 'f',
@@ -139,14 +139,14 @@ my %SOLVE = (
          "add $_->[0]");
     }
   },
-  A6 => sub {
+  A5 => sub {
     ok(add_host({ zone => $zid, type => 2, domain => 'team',
                   ns_l => rows(["ns1.team.$Z.", '']),
                   ds_l => rows([@DS, '']) }), 'add delegation');
     ok(add_host({ zone => $zid, type => 6, domain => 'ns1.team',
                   ip => rows(['198.51.100.60', 'f', 't']) }), 'add glue');
   },
-  A7 => sub {
+  A6 => sub {
     ok(add_net({ server => $sid, net => '198.51.100.128/26', netname => 'vms',
                  name => 'Virtual machines', subnet => 't', dummy => 'f',
                  no_dhcp => 't' }), 'add net');
@@ -166,8 +166,8 @@ my %SOLVE = (
   },
 );
 
-# order matters: U2, A1 and A2 need web1 from U1
-my @order = qw(U1 U2 U3 U4 U5 U6 A1 A2 A3 A4 A5 A6 A7 D1 D2);
+# order matters: U2, U7 and A1 need web1 from U1
+my @order = qw(U1 U2 U3 U4 U5 U6 U7 A1 A2 A3 A4 A5 A6 D1 D2);
 if ($opt{task}) {
   my %want = map { uc($_) => 1 } map { split /,/ } @{$opt{task}};
   @order = grep { $want{$_} } @order;
