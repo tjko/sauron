@@ -6,11 +6,11 @@ vypadají jako skutečné, adresy jsou z dokumentačních rozsahů
 
 | Účet | Heslo | Role |
 |---|---|---|
-| `user` | `user` | běžný uživatel: RW na zónu `lab.example`, sítě `192.0.2.0/25` (kancelář), `192.0.2.128/25` (serverovna) a `2001:db8:10:1::/64`, příznaky CNAME, DHCP; Dept., Location a MAC nepovinné |
+| `user` | `user` | běžný uživatel: RW na zónu `lab.example`, sítě `192.0.2.0/25` (kancelář), `192.0.2.128/25` (serverovna) a `2001:db8:10:1::/64`, příznaky CNAME, DHCP; Dept., Location, MAC a DUID nepovinné |
 | `admin` | `admin` | superuživatel |
 
 Úkoly **U** a **D** dělejte jako `user`, úkoly **A** jako `admin`. Na
-pořadí nezáleží, jen U2, A1 a A2 potřebují host `web1` z U1.
+pořadí nezáleží, jen U2, U7 a A1 potřebují host `web1` z U1.
 
 Sauron zapisuje změny do své databáze. Na DNS a DHCP servery se dostanou až
 vygenerováním konfigurace (příkaz `sauron`, obvykle z cronu). Do té doby se
@@ -35,8 +35,7 @@ Použijte *Hosts → Add host*, v poli *Subnet* zvolte `<Manual IP>` a zadejte
 adresu. Pak ověřte, že existuje i reverzní (PTR) záznam: Sauron ho generuje
 z adresy hostu, ručně se nepřidává.
 
-Běžný uživatel dostane omezený formulář s jedinou IP adresou; IPv6 adresu
-doplní admin v úkolu A1.
+IPv6 adresu doplníte v úkolu U7.
 
 *Kontroluje se:* A záznam `web1`, PTR záznam `192.0.2.160`, číslo tiketu
 v záznamu hostu.
@@ -87,16 +86,19 @@ síť v poli *Subnet*.
 *Kontroluje se:* `backup1` má právě jeden A záznam, adresa je ze sítě
 `192.0.2.128/25` a má PTR záznam.
 
-## A1 IPv6 adresa pro web1
+## U7 IPv6 adresa pro web1
 
-Přihlaste se jako `admin`. Doplňte hostu `web1.lab.example` z U1 IPv6
-adresu `2001:db8:10:1::160` (*Edit*; plný formulář dovolí víc adres).
-Porovnejte formulář s omezeným, který dostane `user`.
+Server `web1` z U1 dostal i IPv6 adresu. Doplňte hostu `web1.lab.example`
+adresu `2001:db8:10:1::160`: otevřete host, stiskněte *Edit*, zadejte adresu
+do prázdného řádku pod *IP address*, stiskněte vedle něj *Add* a pak
+*Apply*. Bez *Add* se adresa nepřidá, přestože Sauron ohlásí úspěšnou
+změnu. K nové adrese vytvoří AAAA i PTR záznam; přidat můžete jen adresy
+ze svých sítí.
 
 *Kontroluje se:* AAAA záznam `web1`, jeho PTR záznam v zóně `ip6.arpa`,
 A záznam zůstává.
 
-## A2 ACME DNS-01 challenge pro web1
+## A1 ACME DNS-01 challenge pro web1
 
 Pro vydání certifikátu pro `web1` potřebuje ACME klient TXT záznam:
 
@@ -111,7 +113,7 @@ nástroj `acme-txt` z certbot hooku.)
 
 *Kontroluje se:* `_acme-challenge.web1.lab.example. TXT "lab-acme-Xy3Fq9"`
 
-## A3 Ověřovací TXT pro Google a CAA pro lab.example
+## A2 Ověřovací TXT pro Google a CAA pro lab.example
 
 Přihlaste se jako `admin`. V zóně `lab.example` (*Zones → Show current →
 Edit*):
@@ -123,14 +125,17 @@ Edit*):
 
 *Kontroluje se:* oba TXT záznamy na vrcholu zóny, právě jeden CAA záznam.
 
-## A4 Snížení TTL monitoring na 600 s před migrací
+## A3 Snížení TTL monitoring na 300 s před migrací
 
 Host `monitoring.lab.example` se bude stěhovat do jiného datacentra. Aby se
-přepnutí rychle projevilo, snižte TTL jeho záznamů na 600 sekund (nejnižší TTL, které Sauron ve výchozím nastavení dovolí).
+přepnutí rychle projevilo, snižte TTL jeho záznamů na 300 sekund; po
+migraci se zase zvýší. Běžný uživatel TTL měnit nesmí (příznak TTL)
+a Sauron ve výchozím nastavení dovolí jen hodnoty od 60 s do jednoho dne
+(`$TTL_MIN_SEC`, `$TTL_MAX_SEC`).
 
-*Kontroluje se:* A a AAAA záznam `monitoring` mají TTL 600.
+*Kontroluje se:* A a AAAA záznam `monitoring` mají TTL 300.
 
-## A5 Nová zóna shop.lab.example s poštovními záznamy
+## A4 Nová zóna shop.lab.example s poštovními záznamy
 
 Vytvořte na serveru `lab` master zónu `shop.lab.example` s:
 
@@ -149,10 +154,10 @@ zadáním `_dmarc.shop` by vzniklo `_dmarc.shop.shop.lab.example`.
 
 *Kontroluje se:* uvedené záznamy ve vygenerované zóně `shop.lab.example`.
 
-## A6 Delegace team.lab.example (NS, glue, DS)
+## A5 Delegace team.lab.example (NS, glue, DS)
 
 Tým provozuje vlastní DNS server pro `team.lab.example`. Delegujte na něj
-subdoménu v zóně `lab.example`. Pokud pokračujete z A5, nejdřív znovu
+subdoménu v zóně `lab.example`. Pokud pokračujete z A4, nejdřív znovu
 vyberte zónu `lab.example` (*Zones*), jinak delegace vznikne jako
 `team.shop.lab.example`.
 
@@ -162,7 +167,7 @@ vyberte zónu `lab.example` (*Zones*), jinak delegace vznikne jako
 
 *Kontroluje se:* NS, DS a glue A záznam v zóně `lab.example`.
 
-## A7 Nová síť 198.51.100.128/26 pro uživatele labu
+## A6 Nová síť 198.51.100.128/26 pro uživatele labu
 
 Vytvořte podsíť `198.51.100.128/26` se jménem `vms` (virtuální stroje)
 a povolte uživateli `user` spravovat v ní hosty.

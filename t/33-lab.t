@@ -1,8 +1,9 @@
 #!/usr/bin/perl
 # t/33-lab.t - Sauron training lab: seed, checks and reference solution
 #
-# Loads the lab data (lab/seed.sh), checks that no task is done yet,
-# completes all tasks with the reference solution (lab/solve) and checks
+# Loads the lab data (lab/seed.sh), checks the lab user's rights needed by
+# the user tasks and that no task is done yet, completes all tasks with
+# the reference solution (lab/solve) and checks
 # that lab-check reports every task as done. Keeps the lab tasks working
 # when Sauron changes.
 #
@@ -39,6 +40,23 @@ is($? >> 8, 0, 'seed.sh succeeds') or BAIL_OUT($out);
 
 $out = `"$lab/seed.sh" 2>&1`;
 is($? >> 8, 0, 'seed.sh is idempotent') or diag($out);
+
+# solve does the user tasks with admin rights through the back end, so
+# check the rights the web UI needs for U7 (IPv6 address added by 'user')
+sub psql_one {
+  my ($sql) = @_;
+  my $r = `psql -At -v ON_ERROR_STOP=1 -c "$sql" 2>&1`;
+  chomp $r;
+  return $r;
+}
+my $grp = "(SELECT id FROM user_groups WHERE name='lab-users')";
+is(psql_one("SELECT rref FROM user_rights WHERE type=1 AND ref=$grp " .
+            "AND rtype=12 AND rule='duid'"), '1',
+   'lab-users: DUID optional (U7: IPv6 address as user)');
+is(psql_one("SELECT count(*) FROM user_rights r JOIN nets n ON n.id=r.rref " .
+            "WHERE r.type=1 AND r.ref=$grp AND r.rtype=3 " .
+            "AND n.net='2001:db8:10:1::/64'"), '1',
+   'lab-users: privilege for 2001:db8:10:1::/64 (U7)');
 
 my ($rc, $res) = run_check();
 is($rc, 1, 'lab-check fails before the tasks are done');

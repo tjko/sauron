@@ -7,11 +7,12 @@ the documentation ranges `192.0.2.0/24`, `198.51.100.0/24` and
 
 | Account | Password | Role |
 |---|---|---|
-| `user` | `user` | ordinary user: RW on zone `lab.example`, networks `192.0.2.0/25` (office), `192.0.2.128/25` (server room) and `2001:db8:10:1::/64`, flags CNAME, DHCP; Dept., Location and MAC optional |
+| `user` | `user` | ordinary user: RW on zone `lab.example`, networks `192.0.2.0/25` (office), `192.0.2.128/25` (server room) and `2001:db8:10:1::/64`, flags CNAME, DHCP; Dept., Location, MAC and DUID optional |
 | `admin` | `admin` | superuser |
 
 Do the **U** and **D** tasks as `user` and the **A** tasks as `admin`. The
-order does not matter, except that U2, A1 and A2 need the host `web1` from U1.
+order does not matter, except that U2, U7 and A1 need the host `web1` from
+U1.
 
 Sauron writes changes into its database. They reach the DNS and DHCP servers
 only when the configuration is generated (`sauron` command, normally run
@@ -37,8 +38,7 @@ Use *Hosts → Add host*, choose `<Manual IP>` in *Subnet* and type the
 address. Then check that the reverse (PTR) record exists as well: Sauron
 generates it from the host's address, you do not add it by hand.
 
-Ordinary users get a restricted form with a single IP address; the IPv6
-address is added by the admin in task A1.
+The IPv6 address follows in task U7.
 
 *Checked:* A record of `web1`, PTR record of `192.0.2.160`, the ticket
 number in the host record.
@@ -88,16 +88,20 @@ network in *Subnet* instead of typing the IP address.
 *Checked:* `backup1` has exactly one A record, the address is from
 `192.0.2.128/25` and has a PTR record.
 
-## A1 IPv6 address for web1
+## U7 IPv6 address for web1
 
-Log in as `admin`. Add the IPv6 address `2001:db8:10:1::160` to the host
-`web1.lab.example` from U1 (*Edit*; the full edit form allows several
-addresses). Compare the form with the restricted one `user` gets.
+The server `web1` from U1 got an IPv6 address as well. Add
+`2001:db8:10:1::160` to the host `web1.lab.example`: open the host, press
+*Edit*, type the address into the empty row under *IP address*, press *Add*
+next to it and then *Apply*. Without *Add* the address is ignored, although
+Sauron reports the host as updated. Sauron creates both the AAAA and the
+PTR record for the new address; you can only add addresses from your own
+networks.
 
 *Checked:* AAAA record of `web1`, its PTR record in the `ip6.arpa` zone,
 the A record stays.
 
-## A2 ACME DNS-01 challenge for web1
+## A1 ACME DNS-01 challenge for web1
 
 To get a certificate for `web1`, the ACME client needs a TXT record:
 
@@ -112,7 +116,7 @@ automatically by the `acme-txt` tool from a certbot hook.)
 
 *Checked:* `_acme-challenge.web1.lab.example. TXT "lab-acme-Xy3Fq9"`
 
-## A3 Google verification TXT and CAA for lab.example
+## A2 Google verification TXT and CAA for lab.example
 
 Log in as `admin`. In the zone `lab.example` (*Zones → Show current →
 Edit*):
@@ -124,14 +128,17 @@ Edit*):
 
 *Checked:* both TXT records at the zone apex, exactly one CAA record.
 
-## A4 Lower TTL of monitoring to 600 s before migration
+## A3 Lower TTL of monitoring to 300 s before migration
 
 The host `monitoring.lab.example` will move to another data centre. To make
-the switch fast, lower the TTL of its records to 600 seconds (the lowest TTL Sauron allows by default).
+the switch fast, lower the TTL of its records to 300 seconds; after the
+migration it is raised again. Ordinary users cannot change the TTL
+(privilege flag TTL), and Sauron allows only values from 60 s to one day
+by default (`$TTL_MIN_SEC`, `$TTL_MAX_SEC`).
 
-*Checked:* the A and AAAA records of `monitoring` have TTL 600.
+*Checked:* the A and AAAA records of `monitoring` have TTL 300.
 
-## A5 New zone shop.lab.example with mail records
+## A4 New zone shop.lab.example with mail records
 
 Create the master zone `shop.lab.example` on the server `lab` with:
 
@@ -151,10 +158,10 @@ records as *Hosts → Add TXT rec.* with the names `_dmarc` and
 
 *Checked:* the records above in the generated zone `shop.lab.example`.
 
-## A6 Delegate team.lab.example (NS, glue, DS)
+## A5 Delegate team.lab.example (NS, glue, DS)
 
 The team runs its own DNS server for `team.lab.example`. Delegate the
-subdomain to it in the zone `lab.example`. If you come from A5, select
+subdomain to it in the zone `lab.example`. If you come from A4, select
 `lab.example` again first (*Zones*), otherwise the delegation ends up as
 `team.shop.lab.example`.
 
@@ -164,7 +171,7 @@ subdomain to it in the zone `lab.example`. If you come from A5, select
 
 *Checked:* NS, DS and glue A record in the zone `lab.example`.
 
-## A7 New network 198.51.100.128/26 for the lab user
+## A6 New network 198.51.100.128/26 for the lab user
 
 Create the subnet `198.51.100.128/26` named `vms` (virtual machines) and
 allow the user `user` to manage hosts in it.

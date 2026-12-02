@@ -74,6 +74,10 @@ $C down -v && $C up -d
 
 `down -v` removes the database volume; the next start loads fresh lab data.
 
+Reset the lab also after updating Sauron or the lab files: the seed runs only
+on an empty database and does not change lab data that is already loaded
+(e.g. new privileges of `lab-users`), and task checks may have changed.
+
 ## For trainers
 
 - `lab/solve` is the reference solution: it completes all tasks through the
