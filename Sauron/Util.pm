@@ -71,6 +71,7 @@ $VERSION = '$Id:$ ';
 	     pwd_make
 	     pwd_check
 	     pwd_external_check
+	     random_hex
 	     fatal
 	     error
 	     show_hash
@@ -859,6 +860,11 @@ sub pwd_external_check($$$) {
   return 2 unless ($user);
   return 3 unless (defined $password);
 
+  # user and password go to the program as one line "user password\n":
+  # a CR or LF in either one would inject another line
+  return 2 if ($user =~ /[\r\n]/);
+  return 3 if ($password =~ /[\r\n]/);
+
   open(OLDOUT,">&STDOUT");
   open(OLDERR,">&STDERR");
   open(STDOUT,"> /dev/null");
@@ -1256,6 +1262,23 @@ sub tsig_secret_decrypt($$$) {
   return $out;
 }
 
+
+
+# random_hex($bytes)
+#
+# Returns $bytes random bytes from /dev/urandom as a lowercase hex string
+# (2*$bytes characters), or undef if /dev/urandom cannot be read.
+sub random_hex($) {
+  my($bytes) = @_;
+  my($fh,$buf);
+
+  return undef unless ($bytes && $bytes > 0);
+  return undef unless (open($fh,'<:raw','/dev/urandom'));
+  my $n = read($fh,$buf,$bytes);
+  close($fh);
+  return undef unless (defined $n && $n == $bytes);
+  return unpack('H*',$buf);
+}
 
 1;
 # eof

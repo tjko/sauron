@@ -7,7 +7,6 @@
 package Sauron::CGI::Utils;
 require Exporter;
 use CGI qw/:standard *table/;
-use Digest::MD5;
 use Sauron::DB;
 use Sauron::CGIutil;
 use Sauron::BackEnd;
@@ -28,6 +27,8 @@ $VERSION = '$Id:$ ';
 	     chk_perms
 	     check_perms
 	     make_cookie
+	     session_cookie
+	     login_forward_params
 	     add_default_zones
 	     run_ping_sweep
 	     add_magic
@@ -194,23 +195,77 @@ sub check_perms {
   return chk_perms(\%main::state,$type,$rule,$quiet);
 }
 
+# login_forward_params()
+#
+# Returns hidden() fields for the request parameters that the login form
+# (and the "Continue" button shown after a successful login) may pass on,
+# so a link to a page in Sauron still leads there after logging in.
+# Only navigation parameters are forwarded: menu, sub, type, sort,
+# selected_zone, numeric record ids (id, *_id) and the read-only search and
+# paging parameters of the browse and history pages. Anything else in the
+# request (form fields, *_confirm buttons...) is dropped, so a crafted login
+# link cannot fill in and submit a form with the session of the user who logs
+# in. The few sub= values that change data on a plain GET are dropped too.
+# This is not a CSRF protection: a crafted link to a page in Sauron still
+# works for a user who is already logged in.
+my %login_no_forward_sub = map { $_ => 1 } qw(AddDefaults save clear);
+
+sub login_forward_params() {
+  my($arg,$val,$out);
+
+  $out='';
+  foreach $arg (multi_param()) {
+    $val = scalar(param($arg));
+    next unless (defined $val);
+    if ($arg =~ /\A(menu|sub|type|sort)\z/) {
+      next unless ($val =~ /\A[A-Za-z0-9_ ]{1,40}\z/);
+      next if ($arg eq 'sub' && $login_no_forward_sub{$val});
+    }
+    elsif ($arg =~ /\A(bh_[a-z_]+|lastsearch|history_[a-z]+)\z/) {
+      next if ($arg =~ /_(confirm|cancel)\z/);
+      next unless ($val =~ /\A[^\x00-\x1f\x7f]{0,255}\z/);
+    }
+    elsif ($arg eq 'selected_zone') {
+      next unless ($val =~ /\A[A-Za-z0-9_.\-]{1,255}\z/);
+    }
+    elsif ($arg =~ /\A([a-z]+_)?id\z/) {
+      next unless ($val =~ /\A\d{1,10}\z/);
+    }
+    else {
+      next;
+    }
+    $out .= hidden(-name=>$arg,-value=>$val,-override=>1);
+  }
+  return $out;
+}
+
+# session_cookie($path,$value,$expires)
+#
+# Builds the session cookie with the attributes every session cookie needs:
+# HttpOnly (no access from JavaScript), SameSite=Lax (not sent with
+# cross-site POST requests) and Secure when SAURON_SECURE_COOKIES is set.
+sub session_cookie($$$) {
+  my($path,$value,$expires) = @_;
+
+  return cookie(-name=>"sauron-$main::SERVER_ID",-expires=>$expires,
+		-value=>$value,-path=>$path,
+		-httponly=>1,-samesite=>'Lax',
+		-secure=>($main::SAURON_SECURE_COOKIES ? 1 :0));
+}
+
 sub make_cookie($$) {
   my($path,$ref) = @_;
 
-  my($val,$ctx,%state);
+  my($val,%state);
   my $remote_addr = $ENV{'REMOTE_ADDR'};
 
-  $val=rand 100000;
-
-  $ctx=new Digest::MD5;
-  $ctx->add($val);
-  $ctx->add($$);
-  $ctx->add(time);
-  $ctx->add(rand 1000000);
-  $val=$ctx->hexdigest;
-
-  my $tab = cookie(-name=>"sauronSessionId"); # ****
-  if ($tab =~ /^\d{6,10}$/) { $val = substr($tab . $val, 0, 32); } # ****
+  # session id: 128 random bits from the kernel CSPRNG (utmp.cookie is
+  # CHAR(32)); the client has no say in any part of it
+  $val = random_hex(16);
+  unless ($val) {
+    logmsg("err","cannot read /dev/urandom for a session id");
+    html_error("Cannot create session");
+  }
 
   undef %state;
   $state{auth}='no';
@@ -218,10 +273,9 @@ sub make_cookie($$) {
   $state{addr}=($remote_addr ? $remote_addr : '0.0.0.0');
   save_state($val,\%state);
   $$ref=$val;
-  return cookie(-name=>"sauron-$main::SERVER_ID",-expires=>'+7d',
-		-value=>$val,-path=>$path,
-		-secure=>($main::SAURON_SECURE_COOKIES ? 1 :0));
+  return session_cookie($path,$val,'+7d');
 }
+
 
 
 

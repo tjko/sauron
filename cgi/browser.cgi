@@ -7,7 +7,6 @@
 # All Rights Reserved.
 #
 use CGI qw/:standard *table/;
-use CGI::Carp 'fatalsToBrowser'; # debug stuff
 # use Net::Netmask;
 use NetAddr::IP; # For IPv6.
 use Sauron::DB;
@@ -380,7 +379,9 @@ sub do_search() {
       if ($errmsg =~ /invalid regular expression/) {
 	  alert2("Invalid regular expression");
       } else {
-	  print "SQL error: " . db_errormsg() ."<br>";
+	  # the query text and error go to the log, not to the (anonymous) user
+	  logmsg("err","browser.cgi: search failed: $errmsg");
+	  alert2("Search failed");
       }
       return;
   }
