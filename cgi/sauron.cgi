@@ -677,9 +677,10 @@ sub login_auth() {
 
   $u //= '';
   $p //= '';
-  # reject control characters (TAB, CR, LF...); spaces and non-ASCII
-  # letters are kept, they may be part of a password
-  if ($u =~ /[\x00-\x1f\x7f]/ || $p =~ /[\x00-\x1f\x7f]/) {
+  # reject control characters (TAB, CR, LF...) and over-long values; spaces
+  # and non-ASCII letters are kept, they may be part of a password
+  if ($u =~ /[\x00-\x1f\x7f]/ || $p =~ /[\x00-\x1f\x7f]/ ||
+      length($u) > 255 || length($p) > 255) {
     alert1("Invalid arguments!");
   }
   elsif ($u eq '' || $p eq '') {

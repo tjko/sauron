@@ -201,7 +201,8 @@ sub check_perms {
 # (and the "Continue" button shown after a successful login) may pass on,
 # so a link to a page in Sauron still leads there after logging in.
 # Only navigation parameters are forwarded: menu, sub, type, sort,
-# selected_zone, numeric record ids (id, *_id) and the read-only search and
+# selected_zone, numeric record ids (id, *_id, session_sid, server_list) and
+# the read-only search and
 # paging parameters of the browse and history pages. Anything else in the
 # request (form fields, *_confirm buttons...) is dropped, so a crafted login
 # link cannot fill in and submit a form with the session of the user who logs
@@ -226,9 +227,10 @@ sub login_forward_params() {
       next unless ($val =~ /\A[^\x00-\x1f\x7f]{0,255}\z/);
     }
     elsif ($arg eq 'selected_zone') {
-      next unless ($val =~ /\A[A-Za-z0-9_.\-]{1,255}\z/);
+      # '/' for RFC 2317 classless reverse zones (0/25.1.168.192.in-addr.arpa)
+      next unless ($val =~ /\A[A-Za-z0-9_.\/\-]{1,255}\z/);
     }
-    elsif ($arg =~ /\A([a-z]+_)?id\z/) {
+    elsif ($arg =~ /\A(([a-z]+_)*id|session_sid|server_list)\z/) {
       next unless ($val =~ /\A\d{1,10}\z/);
     }
     else {

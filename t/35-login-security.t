@@ -118,6 +118,17 @@ sub forwarded {
                     bh_pattern => 'www%', lastsearch => 1,
                     bh_submit => 'Search' },
               'browse search and paging parameters are forwarded');
+
+    $h = forwarded('menu=zones&selected_zone=0/25.1.168.192.in-addr.arpa');
+    is_deeply($h, { menu => 'zones',
+                    selected_zone => '0/25.1.168.192.in-addr.arpa' },
+              'classless reverse zone name is forwarded');
+
+    $h = forwarded('menu=login&sub=session&session_sid=123&server_list=4'
+                   . '&aa_level_id=5&server_list2=6');
+    is_deeply($h, { menu => 'login', sub => 'session', session_sid => 123,
+                    server_list => 4, aa_level_id => 5 },
+              'session_sid, server_list and multi-part ids are forwarded');
 }
 
 # =========================================================================
