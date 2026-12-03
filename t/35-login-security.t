@@ -157,6 +157,22 @@ sub forwarded {
     local $/;
     is(scalar(<$fh>), "bob pass word\n", 'one line reaches the program');
     close($fh);
+
+    my $crash = "$dir/crash.sh";
+    open($fh, '>', $crash) or die "$crash: $!";
+    print $fh "#!/bin/sh\ncat >/dev/null\nkill -SEGV \$\$\n";
+    close($fh);
+    chmod(0755, $crash);
+    isnt(pwd_external_check($crash, 'bob', 'pw'), 0,
+         'a program killed by a signal does not accept the password');
+
+    my $deny = "$dir/deny.sh";
+    open($fh, '>', $deny) or die "$deny: $!";
+    print $fh "#!/bin/sh\ncat >/dev/null\nexit 1\n";
+    close($fh);
+    chmod(0755, $deny);
+    is(pwd_external_check($deny, 'bob', 'pw'), 1,
+       'the exit code of the program is returned');
 }
 
 done_testing();

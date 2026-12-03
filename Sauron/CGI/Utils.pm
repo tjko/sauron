@@ -202,8 +202,9 @@ sub check_perms {
 # so a link to a page in Sauron still leads there after logging in.
 # Only navigation parameters are forwarded: menu, sub, type, sort,
 # selected_zone, numeric record ids (id, *_id, session_sid, server_list) and
-# the read-only search and
-# paging parameters of the browse and history pages. Anything else in the
+# the read-only search and paging parameters of the browse and history
+# pages. selected_zone and server_list switch the selected zone/server, as
+# a link in the web UI does; they do not change data. Anything else in the
 # request (form fields, *_confirm buttons...) is dropped, so a crafted login
 # link cannot fill in and submit a form with the session of the user who logs
 # in. The few sub= values that change data on a plain GET are dropped too.

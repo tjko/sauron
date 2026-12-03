@@ -854,9 +854,10 @@ sub pwd_check($$) {
 # pwd_external_check($cmd,$user,$password)
 #
 # Runs $cmd and writes "$user $password\n" to its standard input.
-# Returns the program's exit status ($?, 0 = password ok), -1 if it cannot
-# be started, 1 if $cmd is not executable, 2 if $user is empty or contains
-# CR/LF, 3 if $password is undefined or contains CR/LF.
+# Returns the program's exit code ($? >> 8; 0 = password ok), 255 if the
+# program was killed by a signal, -1 if it cannot be started, 1 if $cmd is
+# not executable, 2 if $user is empty or contains CR/LF, 3 if $password is
+# undefined or contains CR/LF. Anything but 0 means the login is refused.
 sub pwd_external_check($$$) {
   my($cmd,$user,$password) = @_;
 
@@ -891,6 +892,10 @@ sub pwd_external_check($$$) {
   close(OLDOUT);
   close(OLDERR);
 
+  return -1 if ($res == -1);
+  # killed by a signal (or core dump): exit code bits are 0, but the
+  # password was not accepted
+  return 255 if ($res & 127);
   return ($res >> 8);
 }
 
