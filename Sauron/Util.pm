@@ -855,9 +855,11 @@ sub pwd_check($$) {
 #
 # Runs $cmd and writes "$user $password\n" to its standard input.
 # Returns the program's exit code ($? >> 8; 0 = password ok), 255 if the
-# program was killed by a signal, -1 if it cannot be started, 1 if $cmd is
-# not executable, 2 if $user is empty or contains CR/LF, 3 if $password is
-# undefined or contains CR/LF. Anything but 0 means the login is refused.
+# program was killed by a signal (a real "exit 255" gives 255 too), -1 if
+# no process can be started, 1 if $cmd is not executable, 2 if $user is
+# empty or contains CR/LF, 3 if $password is undefined or contains CR/LF.
+# $cmd runs through the shell, so a failed exec there gives 126/127.
+# Anything but 0 means the login is refused.
 sub pwd_external_check($$$) {
   my($cmd,$user,$password) = @_;
 
@@ -878,10 +880,15 @@ sub pwd_external_check($$$) {
   open(STDERR,">&STDOUT");
 
   $res=-1;
-  if (open(PIPE,"| $cmd")) {
-    print PIPE "$user $password\n";
-    close(PIPE);
-    $res = $?;
+  {
+    # a program that exits without reading its input must not kill us
+    # with SIGPIPE; close() still gives its exit status in $?
+    local $SIG{PIPE} = 'IGNORE';
+    if (open(PIPE,"| $cmd")) {
+      print PIPE "$user $password\n";
+      close(PIPE);
+      $res = $?;
+    }
   }
 
   close(STDOUT);
@@ -895,7 +902,10 @@ sub pwd_external_check($$$) {
   return -1 if ($res == -1);
   # killed by a signal (or core dump): exit code bits are 0, but the
   # password was not accepted
-  return 255 if ($res & 127);
+  if ($res & 127) {
+    write2log("pwd_external_check: $cmd killed by signal " . ($res & 127));
+    return 255;
+  }
   return ($res >> 8);
 }
 

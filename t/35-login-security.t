@@ -160,11 +160,19 @@ sub forwarded {
 
     my $crash = "$dir/crash.sh";
     open($fh, '>', $crash) or die "$crash: $!";
-    print $fh "#!/bin/sh\ncat >/dev/null\nkill -SEGV \$\$\n";
+    print $fh "#!/bin/sh\ncat >/dev/null\nkill -TERM \$\$\n";
     close($fh);
     chmod(0755, $crash);
-    isnt(pwd_external_check($crash, 'bob', 'pw'), 0,
-         'a program killed by a signal does not accept the password');
+    is(pwd_external_check($crash, 'bob', 'pw'), 255,
+       'a program killed by a signal does not accept the password');
+
+    my $early = "$dir/early.sh";
+    open($fh, '>', $early) or die "$early: $!";
+    print $fh "#!/bin/sh\nexit 1\n";
+    close($fh);
+    chmod(0755, $early);
+    is(pwd_external_check($early, 'bob', 'x' x 200000), 1,
+       'a program that does not read its input refuses, no SIGPIPE');
 
     my $deny = "$dir/deny.sh";
     open($fh, '>', $deny) or die "$deny: $!";
