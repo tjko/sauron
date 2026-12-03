@@ -1670,11 +1670,13 @@ sub menu_handler {
 					    $newzone{name});
 	    $newdomain = $renamed if (defined $renamed);
 	}
-	# a host with that name in the target zone (-1: query failed)
+	# a host with that name in the target zone (-1: query failed); pending
+	# change requests are checked when they are approved
 	my @in_use;
 	my $in_use = ($newzoneid > 0 ?
 		      db_query("SELECT id FROM hosts WHERE zone=$newzoneid " .
-			       "AND domain=" . db_encode_str($newdomain),
+			       "AND lower(domain)=lower(" .
+			       db_encode_str($newdomain) . ")",
 			       \@in_use) : 0);
 	$in_use = ($in_use < 0 ? -1 : scalar(@in_use));
 	if ($zoneid == $newzoneid) {
@@ -1689,8 +1691,8 @@ sub menu_handler {
 	elsif (!$newzone{name}) {
 	    alert1("Cannot get zone record (id=$newzoneid)");
 	}
-	elsif ($newzone{server} != $serverid ||
-	       $newzone{reverse} eq 't' || $newzone{reverse} eq '1') {
+	elsif ($newzone{server} != $serverid || $newzone{type} ne 'M' ||
+	       $newzone{reverse} eq 't') {
 	    alert1("Cannot move host to zone $newzone{name}");
 	}
 	elsif ($in_use < 0) {
