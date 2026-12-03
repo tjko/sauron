@@ -10,6 +10,7 @@ use Sauron::SetupIO;
 use Time::Local 'timelocal_nocheck';
 use Digest::MD5;
 use File::Basename ();
+use File::Spec;
 use Crypt::Cipher::RC5;
 # use Net::Netmask;
 use POSIX qw(strftime);
@@ -854,23 +855,25 @@ sub pwd_check($$) {
 
 # pwd_external_check($cmd,$user,$password)
 #
-# Runs the program $cmd (an absolute path, no arguments, no shell) and
-# writes "$user $password\n" to its standard input; its output is discarded.
+# Runs the program $cmd (a path, no arguments, no shell; a relative path is
+# taken from the current directory) and writes "$user $password\n" to its
+# standard input; its output is discarded.
 # Returns the program's exit code (0 = password ok), 255 if the program was
 # killed by a signal, 127 if it cannot be executed, -1 if no process can be
-# started, 1 if $cmd is not an executable file given by an absolute path,
-# 2 if $user is empty or contains CR/LF, 3 if $password is undefined or
+# started, 1 if $cmd is not an executable file, 2 if $user is empty or contains CR/LF, 3 if $password is undefined or
 # contains CR/LF. Anything but 0 means the login is refused.
 sub pwd_external_check($$$) {
   my($cmd,$user,$password) = @_;
 
   my($res,$pipe,$pid);
 
-  unless ($cmd && $cmd =~ m{\A/} && -f $cmd && -x _) {
-    write2log("pwd_external_check: $cmd is not an executable file " .
-	      "(absolute path)") if ($cmd);
+  unless ($cmd && -f $cmd && -x _) {
+    write2log("pwd_external_check: $cmd is not an executable file")
+      if ($cmd);
     return 1;
   }
+  # run the file that was checked: exec of a bare name would search $PATH
+  $cmd = File::Spec->rel2abs($cmd);
   return 2 unless ($user);
   return 3 unless (defined $password);
 
@@ -892,9 +895,12 @@ sub pwd_external_check($$$) {
     # child: default SIGPIPE (an ignored one, ours or inherited from the
     # web server, would pass to the program across exec), no output
     $SIG{PIPE} = 'DEFAULT';
-    open(STDOUT,'>','/dev/null') or POSIX::_exit(127);
-    open(STDERR,'>&',\*STDOUT) or POSIX::_exit(127);
+    unless (open(STDOUT,'>','/dev/null') && open(STDERR,'>&',\*STDOUT)) {
+      write2log("pwd_external_check: cannot redirect output: $!");
+      POSIX::_exit(127);
+    }
     { exec {$cmd} $cmd; }
+    write2log("pwd_external_check: cannot execute $cmd: $!");
     POSIX::_exit(127);
   }
 

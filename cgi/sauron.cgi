@@ -696,7 +696,7 @@ sub login_auth() {
 	$pwd_chk=0;
       }
       elsif ($SAURON_AUTH_PROG) {
-	if (-x $SAURON_AUTH_PROG) {
+	if (-f $SAURON_AUTH_PROG && -x _) {
 	  $pwd_chk = pwd_external_check($SAURON_AUTH_PROG,$u,$p);
 	} else {
 	  alert2("Authentication services unavailable!");

@@ -176,7 +176,7 @@ sub forwarded {
 
     my $sigpipe = "$dir/sigpipe.pl";
     open($fh, '>', $sigpipe) or die "$sigpipe: $!";
-    print $fh "#!/bin/sh\nexec '$^X' -e '"
+    print $fh "#!/bin/sh\nexec \"\$SAURON_TEST_PERL\" -e '"
       . 'local $/; <STDIN>; exit(($SIG{PIPE} // "") eq "IGNORE" ? 9 : 0);'
       . "'\n";
     close($fh);
@@ -184,6 +184,7 @@ sub forwarded {
     {
         # as when the web server starts the CGI with SIGPIPE ignored
         local $SIG{PIPE} = 'IGNORE';
+        local $ENV{SAURON_TEST_PERL} = $^X;
         is(pwd_external_check($sigpipe, 'bob', 'pw'), 0,
            'the auth program does not inherit an ignored SIGPIPE');
     }
@@ -197,8 +198,15 @@ sub forwarded {
        'a file that is not executable refuses');
     is(pwd_external_check($dir, 'bob', 'pw'), 1, 'a directory refuses');
     chmod(0755, $plain);
-    is(pwd_external_check('plain.sh', 'bob', 'pw'), 1,
-       'a relative path refuses');
+    {
+        require Cwd;
+        my $cwd = Cwd::getcwd();
+        chdir($dir) or die "$dir: $!";
+        local $ENV{PATH} = '/nonexistent';
+        is(pwd_external_check('plain.sh', 'bob', 'pw'), 0,
+           'a relative path runs the file in the current directory');
+        chdir($cwd) or die "$cwd: $!";
+    }
 
     my $noexec = "$dir/noexec.sh";
     open($fh, '>', $noexec) or die "$noexec: $!";
