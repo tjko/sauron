@@ -1659,36 +1659,47 @@ sub menu_handler {
     }
     elsif (param('move_confirm2')) {
 	my %newzone;
-	my $newzoneid = param('move_zone');
+	my $newzoneid = int(param('move_zone') // 0);
 	my %mystate = %main::state;
 
 	$mystate{zoneid}=$newzoneid;
+	# name in the new zone: "www.sub" moved into sub.<zone> becomes "www"
+	my $newdomain = $host{domain};
+	if ($newzoneid > 0 && get_zone($newzoneid,\%newzone) >= 0) {
+	    my $renamed = _move_host_domain($host{domain},$zone,
+					    $newzone{name});
+	    $newdomain = $renamed if (defined $renamed);
+	}
+	my ($in_use, $in_use_id) =
+	    domain_in_use_with_pending($newzoneid,$newdomain,0);
 	if ($zoneid == $newzoneid) {
 	    alert1("Cannot move to same zone!")
 	}
 	elsif (chk_perms(\%mystate,'zone','RW',1)) {
 	    alert1("Not authorized to move hosts to this zone");
 	}
-	elsif (chk_perms(\%mystate,'host',$host{domain},1)) {
+	elsif (chk_perms(\%mystate,'host',$newdomain,1)) {
 	   alert1("Not authorized to move host in target zone with that name");
 	}
-	elsif (get_zone($newzoneid,\%newzone) < 0) {
+	elsif (!$newzone{name}) {
 	    alert1("Cannot get zone record (id=$newzoneid)");
 	}
+	elsif ($in_use) {
+	    alert1("Domain name '$newdomain' already in use in zone " .
+		   "$newzone{name}" .
+		   ($in_use eq 'pending' ? " (pending request)" : "") . "!");
+	}
 	else {
-	    my $newzone = $newzone{name};
-
-	    my $newdomain = _move_host_domain($host{domain},$zone,$newzone);
-	    if (defined $newdomain) {
-		print "(renaming host record from '" .
-		      encode_entities($host{domain}) . "' to '" .
-		      encode_entities($newdomain) . "')<br>";
-		$host{domain}=$newdomain;
-	    }
+	    my $olddomain = $host{domain};
+	    $host{domain}=$newdomain;
 	    $host{zone}=$newzoneid;
 	    $host{mx}=-1;
 	    $res=update_host(\%host);
 	    unless ($res < 0 ) {
+		print "(renamed host record from '" .
+		      encode_entities($olddomain) . "' to '" .
+		      encode_entities($newdomain) . "')<br>"
+		  if ($newdomain ne $olddomain);
 		update_history($state->{uid},$state->{sid},1,
 			       "MOVE: $host_types{$host{type}} ",
 			       "domain: $host{domain} move: $zone --> " .
@@ -1696,6 +1707,8 @@ sub menu_handler {
 		success1("Host moved from $zone to $newzone{name}.");
 		return;
 	    }
+	    $host{domain}=$olddomain;
+	    $host{zone}=$zoneid;
 	    alert1("Failed to move host to another zone ($res)");
 	}
     }
