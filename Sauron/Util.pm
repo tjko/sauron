@@ -854,20 +854,22 @@ sub pwd_check($$) {
 
 # pwd_external_check($cmd,$user,$password)
 #
-# Runs $cmd and writes "$user $password\n" to its standard input.
-# Returns the program's exit code ($? >> 8; 0 = password ok), 255 if the
-# program was killed by a signal (a real "exit 255" gives 255 too), -1 if
-# no process can be started, 1 if $cmd is not executable, 2 if $user is
-# empty or contains CR/LF, 3 if $password is undefined or contains CR/LF.
-# If $cmd contains shell metacharacters it runs via /bin/sh, and then a
-# failed exec gives 126/127 and a crash 128+signal. Anything but 0 means
-# the login is refused.
+# Runs the program $cmd (a path, no arguments, no shell) and writes
+# "$user $password\n" to its standard input; its output is discarded.
+# Returns the program's exit code (0 = password ok), 255 if the program was
+# killed by a signal, 127 if it cannot be executed, -1 if no process can be
+# started, 1 if $cmd is not executable, 2 if $user is empty or contains
+# CR/LF, 3 if $password is undefined or contains CR/LF. Anything but 0
+# means the login is refused.
 sub pwd_external_check($$$) {
   my($cmd,$user,$password) = @_;
 
-  my($res);
+  my($res,$pipe,$pid);
 
-  return 1 unless ($cmd && -x $cmd);
+  unless ($cmd && -x $cmd) {
+    write2log("pwd_external_check: $cmd is not executable") if ($cmd);
+    return 1;
+  }
   return 2 unless ($user);
   return 3 unless (defined $password);
 
@@ -876,34 +878,29 @@ sub pwd_external_check($$$) {
   return 2 if ($user =~ /[\r\n]/);
   return 3 if ($password =~ /[\r\n]/);
 
-  open(OLDOUT,">&STDOUT");
-  open(OLDERR,">&STDERR");
-  open(STDOUT,"> /dev/null");
-  open(STDERR,">&STDOUT");
+  # a program that exits without reading its input must not kill us with
+  # SIGPIPE; close() still gives its exit status in $?
+  local $SIG{PIPE} = 'IGNORE';
 
-  $res=-1;
-  if (open(PIPE,"| $cmd")) {
-    # a program that exits without reading its input must not kill us
-    # with SIGPIPE; close() still gives its exit status in $?. Set only
-    # after open(): an ignored signal would be inherited by the program.
-    local $SIG{PIPE} = 'IGNORE';
-    print PIPE "$user $password\n";
-    close(PIPE);
-    $res = $?;
-  }
-
-  close(STDOUT);
-  close(STDERR);
-
-  open(STDOUT,">&OLDOUT");
-  open(STDERR,">&OLDERR");
-  close(OLDOUT);
-  close(OLDERR);
-
-  if ($res == -1) {
-    write2log("pwd_external_check: cannot run $cmd");
+  $pid = open($pipe,'|-');
+  unless (defined $pid) {
+    write2log("pwd_external_check: cannot fork for $cmd: $!");
     return -1;
   }
+  unless ($pid) {
+    # child: default SIGPIPE (an ignored one, ours or inherited from the
+    # web server, would pass to the program across exec), no output
+    $SIG{PIPE} = 'DEFAULT';
+    open(STDOUT,'>','/dev/null');
+    open(STDERR,'>&',\*STDOUT);
+    { exec {$cmd} $cmd; }
+    POSIX::_exit(127);
+  }
+
+  print $pipe "$user $password\n";
+  close($pipe);
+  $res = $?;
+
   # killed by a signal (or core dump): exit code bits are 0, but the
   # password was not accepted
   if ($res & 127) {
@@ -911,9 +908,7 @@ sub pwd_external_check($$$) {
     return 255;
   }
   $res >>= 8;
-  # 126/127: the shell could not run it, 128+N: it died on signal N
-  write2log("pwd_external_check: $cmd failed with exit code $res")
-    if ($res > 125);
+  write2log("pwd_external_check: cannot execute $cmd") if ($res == 127);
   return $res;
 }
 

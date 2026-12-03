@@ -174,14 +174,30 @@ sub forwarded {
     is(pwd_external_check($early, 'bob', 'x' x 200000), 1,
        'a program that does not read its input refuses, no SIGPIPE');
 
-    my $sigpipe = "$dir/sigpipe.sh";
+    my $sigpipe = "$dir/sigpipe.pl";
     open($fh, '>', $sigpipe) or die "$sigpipe: $!";
-    print $fh "#!/bin/sh\ncat >/dev/null\n"
-      . "exec $^X -e 'exit((\$SIG{PIPE} // \"\") eq \"IGNORE\" ? 9 : 0)'\n";
+    print $fh "#!$^X\n"
+      . 'local $/; <STDIN>; exit(($SIG{PIPE} // "") eq "IGNORE" ? 9 : 0);'
+      . "\n";
     close($fh);
     chmod(0755, $sigpipe);
-    is(pwd_external_check($sigpipe, 'bob', 'pw'), 0,
-       'the auth program does not inherit an ignored SIGPIPE');
+    {
+        # as when the web server starts the CGI with SIGPIPE ignored
+        local $SIG{PIPE} = 'IGNORE';
+        is(pwd_external_check($sigpipe, 'bob', 'pw'), 0,
+           'the auth program does not inherit an ignored SIGPIPE');
+    }
+
+    is(pwd_external_check("$dir/stdin.log", 'bob', 'pw'), 1,
+       'a file that is not executable refuses');
+
+    my $noexec = "$dir/noexec.sh";
+    open($fh, '>', $noexec) or die "$noexec: $!";
+    print $fh "#!$dir/no-such-interpreter\n";
+    close($fh);
+    chmod(0755, $noexec);
+    is(pwd_external_check($noexec, 'bob', 'pw'), 127,
+       'a program that cannot be executed refuses with 127');
 
     my $deny = "$dir/deny.sh";
     open($fh, '>', $deny) or die "$deny: $!";
