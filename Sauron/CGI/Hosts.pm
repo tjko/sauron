@@ -1174,6 +1174,23 @@ sub _find_zone_host($$) {
   return ();
 }
 
+# Host name after moving a host from zone $oldzone into its subzone
+# $newzone: "www.sub" in example.com becomes "www" in sub.example.com.
+# Returns the new name, or undef when the name stays as it is (the new zone
+# is not a subzone of the old one, or the name does not end in the subzone
+# label(s), or it is an absolute name).
+sub _move_host_domain($$$) {
+  my($domain,$oldzone,$newzone) = @_;
+
+  return undef if ($domain =~ /\.$/);
+  ($oldzone = lc($oldzone)) =~ s/\.$//;
+  ($newzone = lc($newzone)) =~ s/\.$//;
+  return undef unless ($newzone =~ /^(.+)\.\Q$oldzone\E$/);
+  my $sub = $1;
+  return undef unless ($domain =~ /^(.+)\.\Q$sub\E$/i);
+  return $1;
+}
+
 # Point an existing CNAME alias to another host in the same zone.
 sub move_cname_alias($$$) {
   my($state,$perms,$host) = @_;
@@ -1661,14 +1678,12 @@ sub menu_handler {
 	else {
 	    my $newzone = $newzone{name};
 
-	    if ($newzone =~ /^(.*)\.($zone)\.?$/) {
-		my $tmp = ".$1";
-		if ($host{domain} =~ /^($.)($tmp)$/) {
-		    my $newdomain = $1;
-		    print "(renaming host record from '$host{domain}' " .
-			  "to '$newdomain')<br>";
-		    $host{domain}=$newdomain;
-		}
+	    my $newdomain = _move_host_domain($host{domain},$zone,$newzone);
+	    if (defined $newdomain) {
+		print "(renaming host record from '" .
+		      encode_entities($host{domain}) . "' to '" .
+		      encode_entities($newdomain) . "')<br>";
+		$host{domain}=$newdomain;
 	    }
 	    $host{zone}=$newzoneid;
 	    $host{mx}=-1;
