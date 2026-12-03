@@ -1670,8 +1670,13 @@ sub menu_handler {
 					    $newzone{name});
 	    $newdomain = $renamed if (defined $renamed);
 	}
-	my ($in_use, $in_use_id) =
-	    domain_in_use_with_pending($newzoneid,$newdomain,0);
+	# a host with that name in the target zone (-1: query failed)
+	my @in_use;
+	my $in_use = ($newzoneid > 0 ?
+		      db_query("SELECT id FROM hosts WHERE zone=$newzoneid " .
+			       "AND domain=" . db_encode_str($newdomain),
+			       \@in_use) : 0);
+	$in_use = ($in_use < 0 ? -1 : scalar(@in_use));
 	if ($zoneid == $newzoneid) {
 	    alert1("Cannot move to same zone!")
 	}
@@ -1684,13 +1689,20 @@ sub menu_handler {
 	elsif (!$newzone{name}) {
 	    alert1("Cannot get zone record (id=$newzoneid)");
 	}
+	elsif ($newzone{server} != $serverid ||
+	       $newzone{reverse} eq 't' || $newzone{reverse} eq '1') {
+	    alert1("Cannot move host to zone $newzone{name}");
+	}
+	elsif ($in_use < 0) {
+	    alert1("Cannot check host names in zone $newzone{name}");
+	}
 	elsif ($in_use) {
 	    alert1("Domain name '$newdomain' already in use in zone " .
-		   "$newzone{name}" .
-		   ($in_use eq 'pending' ? " (pending request)" : "") . "!");
+		   "$newzone{name}!");
 	}
 	else {
 	    my $olddomain = $host{domain};
+	    my $oldmx = $host{mx};
 	    $host{domain}=$newdomain;
 	    $host{zone}=$newzoneid;
 	    $host{mx}=-1;
@@ -1709,6 +1721,7 @@ sub menu_handler {
 	    }
 	    $host{domain}=$olddomain;
 	    $host{zone}=$zoneid;
+	    $host{mx}=$oldmx;
 	    alert1("Failed to move host to another zone ($res)");
 	}
     }
