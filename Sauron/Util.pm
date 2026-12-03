@@ -11,6 +11,7 @@ use Time::Local 'timelocal_nocheck';
 use Digest::MD5;
 use File::Basename ();
 use File::Spec;
+use Cwd ();
 use Crypt::Cipher::RC5;
 # use Net::Netmask;
 use POSIX qw(strftime);
@@ -856,24 +857,33 @@ sub pwd_check($$) {
 # pwd_external_check($cmd,$user,$password)
 #
 # Runs the program $cmd (a path, no arguments, no shell; a relative path is
-# taken from the current directory) and writes "$user $password\n" to its
-# standard input; its output is discarded.
+# taken from the current directory, as before) and writes
+# "$user $password\n" to its standard input; its output is discarded.
 # Returns the program's exit code (0 = password ok), 255 if the program was
 # killed by a signal, 127 if it cannot be executed, -1 if no process can be
-# started, 1 if $cmd is not an executable file, 2 if $user is empty or contains CR/LF, 3 if $password is undefined or
-# contains CR/LF. Anything but 0 means the login is refused.
+# started, 1 if $cmd is not an executable file, 2 if $user is empty or
+# contains CR/LF, 3 if $password is undefined or contains CR/LF.
+# Anything but 0 means the login is refused.
 sub pwd_external_check($$$) {
   my($cmd,$user,$password) = @_;
 
   my($res,$pipe,$pid);
 
-  unless ($cmd && -f $cmd && -x _) {
-    write2log("pwd_external_check: $cmd is not an executable file")
-      if ($cmd);
+  return 1 unless ($cmd);
+  # make the path absolute first, so the file that is checked is the one
+  # that runs (exec of a bare name would search $PATH)
+  unless (File::Spec->file_name_is_absolute($cmd)) {
+    my $cwd = Cwd::getcwd();
+    unless (defined $cwd) {
+      write2log("pwd_external_check: no current directory for $cmd");
+      return 1;
+    }
+    $cmd = File::Spec->catfile($cwd,$cmd);
+  }
+  unless (-f $cmd && -x _) {
+    write2log("pwd_external_check: $cmd is not an executable file");
     return 1;
   }
-  # run the file that was checked: exec of a bare name would search $PATH
-  $cmd = File::Spec->rel2abs($cmd);
   return 2 unless ($user);
   return 3 unless (defined $password);
 
@@ -914,10 +924,8 @@ sub pwd_external_check($$$) {
     write2log("pwd_external_check: $cmd killed by signal " . ($res & 127));
     return 255;
   }
-  $res >>= 8;
-  write2log("pwd_external_check: $cmd exited with 127 " .
-	    "(or could not be executed)") if ($res == 127);
-  return $res;
+  # an exec failure is logged by the child
+  return ($res >> 8);
 }
 
 # print error message and exit program

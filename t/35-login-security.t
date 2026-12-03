@@ -203,9 +203,9 @@ sub forwarded {
         my $cwd = Cwd::getcwd();
         chdir($dir) or die "$dir: $!";
         local $ENV{PATH} = '/nonexistent';
-        is(pwd_external_check('plain.sh', 'bob', 'pw'), 0,
-           'a relative path runs the file in the current directory');
+        my $r = eval { pwd_external_check('plain.sh', 'bob', 'pw') };
         chdir($cwd) or die "$cwd: $!";
+        is($r, 0, 'a relative path runs the file in the current directory');
     }
 
     my $noexec = "$dir/noexec.sh";
