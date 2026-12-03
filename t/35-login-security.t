@@ -176,9 +176,9 @@ sub forwarded {
 
     my $sigpipe = "$dir/sigpipe.pl";
     open($fh, '>', $sigpipe) or die "$sigpipe: $!";
-    print $fh "#!$^X\n"
+    print $fh "#!/bin/sh\nexec '$^X' -e '"
       . 'local $/; <STDIN>; exit(($SIG{PIPE} // "") eq "IGNORE" ? 9 : 0);'
-      . "\n";
+      . "'\n";
     close($fh);
     chmod(0755, $sigpipe);
     {
@@ -188,8 +188,17 @@ sub forwarded {
            'the auth program does not inherit an ignored SIGPIPE');
     }
 
-    is(pwd_external_check("$dir/stdin.log", 'bob', 'pw'), 1,
+    my $plain = "$dir/plain.sh";
+    open($fh, '>', $plain) or die "$plain: $!";
+    print $fh "#!/bin/sh\nexit 0\n";
+    close($fh);
+    chmod(0644, $plain);
+    is(pwd_external_check($plain, 'bob', 'pw'), 1,
        'a file that is not executable refuses');
+    is(pwd_external_check($dir, 'bob', 'pw'), 1, 'a directory refuses');
+    chmod(0755, $plain);
+    is(pwd_external_check('plain.sh', 'bob', 'pw'), 1,
+       'a relative path refuses');
 
     my $noexec = "$dir/noexec.sh";
     open($fh, '>', $noexec) or die "$noexec: $!";

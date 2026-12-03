@@ -854,20 +854,21 @@ sub pwd_check($$) {
 
 # pwd_external_check($cmd,$user,$password)
 #
-# Runs the program $cmd (a path, no arguments, no shell) and writes
-# "$user $password\n" to its standard input; its output is discarded.
+# Runs the program $cmd (an absolute path, no arguments, no shell) and
+# writes "$user $password\n" to its standard input; its output is discarded.
 # Returns the program's exit code (0 = password ok), 255 if the program was
 # killed by a signal, 127 if it cannot be executed, -1 if no process can be
-# started, 1 if $cmd is not executable, 2 if $user is empty or contains
-# CR/LF, 3 if $password is undefined or contains CR/LF. Anything but 0
-# means the login is refused.
+# started, 1 if $cmd is not an executable file given by an absolute path,
+# 2 if $user is empty or contains CR/LF, 3 if $password is undefined or
+# contains CR/LF. Anything but 0 means the login is refused.
 sub pwd_external_check($$$) {
   my($cmd,$user,$password) = @_;
 
   my($res,$pipe,$pid);
 
-  unless ($cmd && -x $cmd) {
-    write2log("pwd_external_check: $cmd is not executable") if ($cmd);
+  unless ($cmd && $cmd =~ m{\A/} && -f $cmd && -x _) {
+    write2log("pwd_external_check: $cmd is not an executable file " .
+	      "(absolute path)") if ($cmd);
     return 1;
   }
   return 2 unless ($user);
@@ -891,8 +892,8 @@ sub pwd_external_check($$$) {
     # child: default SIGPIPE (an ignored one, ours or inherited from the
     # web server, would pass to the program across exec), no output
     $SIG{PIPE} = 'DEFAULT';
-    open(STDOUT,'>','/dev/null');
-    open(STDERR,'>&',\*STDOUT);
+    open(STDOUT,'>','/dev/null') or POSIX::_exit(127);
+    open(STDERR,'>&',\*STDOUT) or POSIX::_exit(127);
     { exec {$cmd} $cmd; }
     POSIX::_exit(127);
   }
@@ -908,7 +909,8 @@ sub pwd_external_check($$$) {
     return 255;
   }
   $res >>= 8;
-  write2log("pwd_external_check: cannot execute $cmd") if ($res == 127);
+  write2log("pwd_external_check: $cmd exited with 127 " .
+	    "(or could not be executed)") if ($res == 127);
   return $res;
 }
 
