@@ -174,6 +174,15 @@ sub forwarded {
     is(pwd_external_check($early, 'bob', 'x' x 200000), 1,
        'a program that does not read its input refuses, no SIGPIPE');
 
+    my $sigpipe = "$dir/sigpipe.sh";
+    open($fh, '>', $sigpipe) or die "$sigpipe: $!";
+    print $fh "#!/bin/sh\ncat >/dev/null\n"
+      . "exec $^X -e 'exit((\$SIG{PIPE} // \"\") eq \"IGNORE\" ? 9 : 0)'\n";
+    close($fh);
+    chmod(0755, $sigpipe);
+    is(pwd_external_check($sigpipe, 'bob', 'pw'), 0,
+       'the auth program does not inherit an ignored SIGPIPE');
+
     my $deny = "$dir/deny.sh";
     open($fh, '>', $deny) or die "$deny: $!";
     print $fh "#!/bin/sh\ncat >/dev/null\nexit 1\n";

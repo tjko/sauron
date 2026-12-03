@@ -9,6 +9,7 @@ require Exporter;
 use Sauron::SetupIO;
 use Time::Local 'timelocal_nocheck';
 use Digest::MD5;
+use File::Basename ();
 use Crypt::Cipher::RC5;
 # use Net::Netmask;
 use POSIX qw(strftime);
@@ -858,8 +859,9 @@ sub pwd_check($$) {
 # program was killed by a signal (a real "exit 255" gives 255 too), -1 if
 # no process can be started, 1 if $cmd is not executable, 2 if $user is
 # empty or contains CR/LF, 3 if $password is undefined or contains CR/LF.
-# $cmd runs through the shell, so a failed exec there gives 126/127.
-# Anything but 0 means the login is refused.
+# If $cmd contains shell metacharacters it runs via /bin/sh, and then a
+# failed exec gives 126/127 and a crash 128+signal. Anything but 0 means
+# the login is refused.
 sub pwd_external_check($$$) {
   my($cmd,$user,$password) = @_;
 
@@ -880,15 +882,14 @@ sub pwd_external_check($$$) {
   open(STDERR,">&STDOUT");
 
   $res=-1;
-  {
+  if (open(PIPE,"| $cmd")) {
     # a program that exits without reading its input must not kill us
-    # with SIGPIPE; close() still gives its exit status in $?
+    # with SIGPIPE; close() still gives its exit status in $?. Set only
+    # after open(): an ignored signal would be inherited by the program.
     local $SIG{PIPE} = 'IGNORE';
-    if (open(PIPE,"| $cmd")) {
-      print PIPE "$user $password\n";
-      close(PIPE);
-      $res = $?;
-    }
+    print PIPE "$user $password\n";
+    close(PIPE);
+    $res = $?;
   }
 
   close(STDOUT);
@@ -899,14 +900,21 @@ sub pwd_external_check($$$) {
   close(OLDOUT);
   close(OLDERR);
 
-  return -1 if ($res == -1);
+  if ($res == -1) {
+    write2log("pwd_external_check: cannot run $cmd");
+    return -1;
+  }
   # killed by a signal (or core dump): exit code bits are 0, but the
   # password was not accepted
   if ($res & 127) {
     write2log("pwd_external_check: $cmd killed by signal " . ($res & 127));
     return 255;
   }
-  return ($res >> 8);
+  $res >>= 8;
+  # 126/127: the shell could not run it, 128+N: it died on signal N
+  write2log("pwd_external_check: $cmd failed with exit code $res")
+    if ($res > 125);
+  return $res;
 }
 
 # print error message and exit program
