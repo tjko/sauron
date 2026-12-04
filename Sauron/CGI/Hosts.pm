@@ -1191,6 +1191,42 @@ sub _move_host_domain($$$) {
   return $1;
 }
 
+# _domain_spellings($domain,$zone)
+#
+# The names under which a host name of zone $zone can be stored, lower
+# case: relative ("www", "@" for the zone apex) and absolute
+# ("www.example.com.", "example.com."). A name outside the zone has only
+# its absolute spelling.
+sub _domain_spellings($$) {
+  my($domain,$zone) = @_;
+
+  ($zone = lc($zone)) =~ s/\.$//;
+  $domain = lc($domain);
+  if ($domain =~ /\.$/) {
+    return ('@', $domain) if ($domain eq "$zone.");
+    return ($1, $domain) if ($domain =~ /^(.+)\.\Q$zone\E\.$/);
+    return ($domain);
+  }
+  return ('@', "$zone.") if ($domain eq '@');
+  return ($domain, "$domain.$zone.");
+}
+
+# _zone_name_in_use($zoneid,$zonename,$domain)
+#
+# Number of hosts in the zone named $domain, written relative or absolute
+# and in any case (-1: query failed).
+sub _zone_name_in_use($$$) {
+  my($zoneid,$zonename,$domain) = @_;
+  my @q;
+
+  return -1 if (db_query("SELECT id FROM hosts WHERE zone=$zoneid " .
+			 "AND lower(domain) IN (" .
+			 join(',', map { db_encode_str($_) }
+			      _domain_spellings($domain,$zonename)) .
+			 ")", \@q) < 0);
+  return scalar(@q);
+}
+
 # Point an existing CNAME alias to another host in the same zone.
 sub move_cname_alias($$$) {
   my($state,$perms,$host) = @_;
@@ -1670,15 +1706,10 @@ sub menu_handler {
 					    $newzone{name});
 	    $newdomain = $renamed if (defined $renamed);
 	}
-	# a host with that name in the target zone (-1: query failed); pending
-	# change requests are checked when they are approved
-	my @in_use;
-	my $in_use = ($newzoneid > 0 ?
-		      db_query("SELECT id FROM hosts WHERE zone=$newzoneid " .
-			       "AND lower(domain)=lower(" .
-			       db_encode_str($newdomain) . ")",
-			       \@in_use) : 0);
-	$in_use = ($in_use < 0 ? -1 : scalar(@in_use));
+	# pending change requests are checked when they are approved
+	my $in_use = ($newzoneid > 0 && $newzone{name} ?
+		      _zone_name_in_use($newzoneid,$newzone{name},
+					$newdomain) : 0);
 	if ($zoneid == $newzoneid) {
 	    alert1("Cannot move to same zone!")
 	}

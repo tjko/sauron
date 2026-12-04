@@ -6,6 +6,8 @@
 # the new host and is listed among its aliases, and not the old host's,
 # and that _find_zone_host() finds the target by its relative name or FQDN
 # also when the host name is stored absolute (with the trailing dot).
+# _zone_name_in_use() (duplicate check of a host move into another zone)
+# finds a host under its relative or absolute name in any case.
 #
 # Skipped unless SAURON_TEST_DSN is set:
 #   SAURON_TEST_DSN="dbi:Pg:dbname=sauron_test" prove -lv t/21-cname-alias-move.t
@@ -122,6 +124,24 @@ subtest '_find_zone_host() name forms' => sub {
     for my $name ('', 'nope', 'host-b.other.example.', 'host-b.') {
         my @r = Sauron::CGI::Hosts::_find_zone_host($zoneid, $name);
         is(scalar(@r), 0, "'$name' not found");
+    }
+};
+
+subtest '_zone_name_in_use() name forms' => sub {
+    my $z = 'cname-move.example.';
+    my %want = (
+        'host-b'                     => 1,
+        'HOST-B'                     => 1,
+        'host-b.cname-move.example.' => 1,
+        'host-c'                     => 1,
+        'Host-C.Cname-Move.Example.' => 1,
+        'nope'                       => 0,
+        '@'                          => 0,
+        'host-b.other.example.'      => 0,
+    );
+    for my $name (sort keys %want) {
+        is(Sauron::CGI::Hosts::_zone_name_in_use($zoneid, $z, $name),
+           $want{$name}, "'$name': $want{$name}");
     }
 };
 
