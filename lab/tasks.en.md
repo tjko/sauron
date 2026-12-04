@@ -92,11 +92,10 @@ network in *Subnet* instead of typing the IP address.
 
 The server `web1` from U1 got an IPv6 address as well. Add
 `2001:db8:10:1::160` to the host `web1.lab.example`: open the host, press
-*Edit*, type the address into the empty row under *IP address*, press *Add*
-next to it and then *Apply*. Without *Add* the address is ignored, although
-Sauron reports the host as updated. Sauron creates both the AAAA and the
-PTR record for the new address; you can only add addresses from your own
-networks.
+*Edit*, type the address into the empty row under *IP address* and press
+*Apply* (*Add* next to the row adds another empty row for one more
+address). Sauron creates both the AAAA and the PTR record for the new
+address; you can only add addresses from your own networks.
 
 *Checked:* AAAA record of `web1`, its PTR record in the `ip6.arpa` zone,
 the A record stays.
