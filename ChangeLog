@@ -1,5 +1,13 @@
 0.9.0 (beta)
 
+	- Web UI: an IP address typed into the empty row of a host's IP list
+	  is added when the form is submitted (Apply), as if 'Add' had been
+	  pressed. It was dropped silently while the page reported that the
+	  host was updated [svamberg]
+
+	- Web UI: a DUID that is given must be valid also when the field is
+	  optional (required host fields); any value was accepted [svamberg]
+
 	- Web UI: users with RW permission (restricted host form) may add and
 	  remove IP addresses of a host, e.g. an IPv6 address next to IPv4;
 	  every address is still checked against the user's networks (not
