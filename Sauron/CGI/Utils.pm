@@ -208,11 +208,12 @@ sub check_perms {
 # they do not change data. Anything else in the request (form fields,
 # *_confirm buttons...) is dropped, so a crafted login link cannot fill in
 # and submit a form with the session of the user who logs in. The few sub=
-# values that change data on a plain GET (AddDefaults, save, clear, Disable)
-# are dropped too.
+# values that change data or run a command on a plain GET (AddDefaults,
+# save, clear, Disable, Ping Sweep) are dropped too.
 # This is not a CSRF protection: a crafted link to a page in Sauron still
 # works for a user who is already logged in.
-my %login_no_forward_sub = map { $_ => 1 } qw(AddDefaults save clear Disable);
+my %login_no_forward_sub = map { $_ => 1 }
+  ('AddDefaults', 'save', 'clear', 'Disable', 'Ping Sweep');
 
 sub login_forward_params() {
   my($arg,$val,$out);
@@ -234,7 +235,8 @@ sub login_forward_params() {
       next unless ($val =~ /\A[A-Za-z0-9_.\/\-]{1,255}\z/);
     }
     elsif ($arg eq 'user_id') {
-      # a username (Login: show_user_info), as adduser allows them
+      # a username (Login: show_user_info), as adduser allows them; the
+      # login form refuses names over 255 characters
       next unless ($val =~ /\A[A-Za-z0-9\-.\@]{1,255}\z/);
     }
     elsif ($arg =~ /\A(([a-z]+_)*id|session_sid|server_list)\z/) {

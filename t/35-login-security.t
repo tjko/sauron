@@ -106,10 +106,11 @@ sub forwarded {
     $h = forwarded('h_id=1%20OR%201=1&menu=%3Cscript%3E&id=7');
     is_deeply($h, { id => 7 }, 'invalid values are dropped');
 
-    for my $sub (qw(AddDefaults save clear Disable)) {
-        $h = forwarded("menu=zones&sub=$sub&h_id=42");
+    for my $sub ('AddDefaults', 'save', 'clear', 'Disable', 'Ping Sweep') {
+        (my $q = $sub) =~ s/ /%20/g;
+        $h = forwarded("menu=zones&sub=$q&h_id=42");
         is_deeply($h, { menu => 'zones', h_id => 42 },
-                  "sub=$sub (changes data on GET) is dropped");
+                  "sub=$sub (changes data or runs a command on GET) is dropped");
     }
 
     $h = forwarded('menu=login&user_id=bob.smith@example.cz');

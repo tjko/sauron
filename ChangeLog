@@ -1,5 +1,23 @@
 0.9.0 (beta)
 
+	- Web UI login: the session id is 128 random bits and the session
+	  cookie is HttpOnly and SameSite=Lax (Secure with
+	  SAURON_SECURE_COOKIES). A link to a page in Sauron still leads
+	  there after logging in, but the login form and its Continue
+	  button pass on only navigation parameters, never form fields,
+	  confirm buttons or the GET actions that change data or run a
+	  command (AddDefaults, save, clear, Disable, Ping Sweep). A name or password with control
+	  characters or over 255 characters is refused [svamberg]
+
+	- $SAURON_AUTH_PROG (external password check) is run without a
+	  shell and gets one line; a relative path is resolved against the
+	  current directory. A program that crashes or is killed by a
+	  signal no longer accepts the password, one that exits without
+	  reading its input no longer breaks the login page [svamberg]
+
+	- browser.cgi and sauron.cgi log SQL and Perl errors instead of
+	  showing them in the page [svamberg]
+
 	- Web UI: an IP address typed into the empty row of a host's IP list
 	  is added when the form is submitted (Apply), as if 'Add' had been
 	  pressed. It was dropped silently while the page reported that the
