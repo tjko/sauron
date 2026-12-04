@@ -106,11 +106,18 @@ sub forwarded {
     $h = forwarded('h_id=1%20OR%201=1&menu=%3Cscript%3E&id=7');
     is_deeply($h, { id => 7 }, 'invalid values are dropped');
 
-    for my $sub (qw(AddDefaults save clear)) {
-        $h = forwarded("menu=zones&sub=$sub");
-        is_deeply($h, { menu => 'zones' },
+    for my $sub (qw(AddDefaults save clear Disable)) {
+        $h = forwarded("menu=zones&sub=$sub&h_id=42");
+        is_deeply($h, { menu => 'zones', h_id => 42 },
                   "sub=$sub (changes data on GET) is dropped");
     }
+
+    $h = forwarded('menu=login&user_id=bob.smith@example.cz');
+    is_deeply($h, { menu => 'login', user_id => 'bob.smith@example.cz' },
+              'user_id is a username (Users plugin link) and is forwarded');
+
+    $h = forwarded('menu=login&user_id=bob%22%3E&user_id2=x');
+    is_deeply($h, { menu => 'login' }, 'invalid user_id is dropped');
 
     $h = forwarded('menu=hosts&sub=browse&bh_page=3&bh_pattern=www%25'
                    . '&lastsearch=1&bh_submit=Search&bh_x_confirm=1');

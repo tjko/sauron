@@ -201,16 +201,18 @@ sub check_perms {
 # (and the "Continue" button shown after a successful login) may pass on,
 # so a link to a page in Sauron still leads there after logging in.
 # Only navigation parameters are forwarded: menu, sub, type, sort,
-# selected_zone, numeric record ids (id, *_id, session_sid, server_list) and
-# the read-only search and paging parameters of the browse and history
-# pages. selected_zone and server_list switch the selected zone/server, as
-# a link in the web UI does; they do not change data. Anything else in the
-# request (form fields, *_confirm buttons...) is dropped, so a crafted login
-# link cannot fill in and submit a form with the session of the user who logs
-# in. The few sub= values that change data on a plain GET are dropped too.
+# selected_zone, numeric record ids (id, *_id, session_sid, server_list),
+# user_id (a username, see the Users plugin) and the read-only search and
+# paging parameters of the browse and history pages. selected_zone and
+# server_list switch the selected zone/server, as a link in the web UI does;
+# they do not change data. Anything else in the request (form fields,
+# *_confirm buttons...) is dropped, so a crafted login link cannot fill in
+# and submit a form with the session of the user who logs in. The few sub=
+# values that change data on a plain GET (AddDefaults, save, clear, Disable)
+# are dropped too.
 # This is not a CSRF protection: a crafted link to a page in Sauron still
 # works for a user who is already logged in.
-my %login_no_forward_sub = map { $_ => 1 } qw(AddDefaults save clear);
+my %login_no_forward_sub = map { $_ => 1 } qw(AddDefaults save clear Disable);
 
 sub login_forward_params() {
   my($arg,$val,$out);
@@ -230,6 +232,10 @@ sub login_forward_params() {
     elsif ($arg eq 'selected_zone') {
       # '/' for RFC 2317 classless reverse zones (0/25.1.168.192.in-addr.arpa)
       next unless ($val =~ /\A[A-Za-z0-9_.\/\-]{1,255}\z/);
+    }
+    elsif ($arg eq 'user_id') {
+      # a username (Login: show_user_info), as adduser allows them
+      next unless ($val =~ /\A[A-Za-z0-9\-.\@]{1,255}\z/);
     }
     elsif ($arg =~ /\A(([a-z]+_)*id|session_sid|server_list)\z/) {
       next unless ($val =~ /\A\d{1,10}\z/);
