@@ -1174,6 +1174,59 @@ sub _find_zone_host($$) {
   return ();
 }
 
+# Host name after moving a host from zone $oldzone into its subzone
+# $newzone: "www.sub" in example.com becomes "www" in sub.example.com.
+# Returns the new name, or undef when the name stays as it is (the new zone
+# is not a subzone of the old one, or the name does not end in the subzone
+# label(s), or it is an absolute name).
+sub _move_host_domain($$$) {
+  my($domain,$oldzone,$newzone) = @_;
+
+  return undef if ($domain =~ /\.$/);
+  ($oldzone = lc($oldzone)) =~ s/\.$//;
+  ($newzone = lc($newzone)) =~ s/\.$//;
+  return undef unless ($newzone =~ /^(.+)\.\Q$oldzone\E$/);
+  my $sub = $1;
+  return undef unless ($domain =~ /^(.+)\.\Q$sub\E$/i);
+  return $1;
+}
+
+# _domain_spellings($domain,$zone)
+#
+# The names under which a host name of zone $zone can be stored, lower
+# case: relative ("www", "@" for the zone apex) and absolute
+# ("www.example.com.", "example.com."). A name outside the zone has only
+# its absolute spelling.
+sub _domain_spellings($$) {
+  my($domain,$zone) = @_;
+
+  ($zone = lc($zone)) =~ s/\.$//;
+  $domain = lc($domain);
+  if ($domain =~ /\.$/) {
+    return ('@', $domain) if ($domain eq "$zone.");
+    return ($1, $domain) if ($domain =~ /^(.+)\.\Q$zone\E\.$/);
+    return ($domain);
+  }
+  return ('@', "$zone.") if ($domain eq '@');
+  return ($domain, "$domain.$zone.");
+}
+
+# _zone_name_in_use($zoneid,$zonename,$domain)
+#
+# Number of hosts in the zone named $domain, written relative or absolute
+# and in any case (-1: query failed).
+sub _zone_name_in_use($$$) {
+  my($zoneid,$zonename,$domain) = @_;
+  my @q;
+
+  return -1 if (db_query("SELECT id FROM hosts WHERE zone=$zoneid " .
+			 "AND lower(domain) IN (" .
+			 join(',', map { db_encode_str($_) }
+			      _domain_spellings($domain,$zonename)) .
+			 ")", \@q) < 0);
+  return scalar(@q);
+}
+
 # Point an existing CNAME alias to another host in the same zone.
 sub move_cname_alias($$$) {
   my($state,$perms,$host) = @_;
@@ -1642,38 +1695,56 @@ sub menu_handler {
     }
     elsif (param('move_confirm2')) {
 	my %newzone;
-	my $newzoneid = param('move_zone');
+	my $newzoneid = int(param('move_zone') // 0);
 	my %mystate = %main::state;
 
 	$mystate{zoneid}=$newzoneid;
+	# name in the new zone: "www.sub" moved into sub.<zone> becomes "www"
+	my $newdomain = $host{domain};
+	if ($newzoneid > 0 && get_zone($newzoneid,\%newzone) >= 0) {
+	    my $renamed = _move_host_domain($host{domain},$zone,
+					    $newzone{name});
+	    $newdomain = $renamed if (defined $renamed);
+	}
+	# pending change requests are checked when they are approved
+	my $in_use = ($newzoneid > 0 && $newzone{name} ?
+		      _zone_name_in_use($newzoneid,$newzone{name},
+					$newdomain) : 0);
 	if ($zoneid == $newzoneid) {
 	    alert1("Cannot move to same zone!")
 	}
 	elsif (chk_perms(\%mystate,'zone','RW',1)) {
 	    alert1("Not authorized to move hosts to this zone");
 	}
-	elsif (chk_perms(\%mystate,'host',$host{domain},1)) {
+	elsif (chk_perms(\%mystate,'host',$newdomain,1)) {
 	   alert1("Not authorized to move host in target zone with that name");
 	}
-	elsif (get_zone($newzoneid,\%newzone) < 0) {
+	elsif (!$newzone{name}) {
 	    alert1("Cannot get zone record (id=$newzoneid)");
 	}
+	elsif ($newzone{server} != $serverid || $newzone{type} ne 'M' ||
+	       $newzone{reverse} eq 't') {
+	    alert1("Cannot move host to zone $newzone{name}");
+	}
+	elsif ($in_use < 0) {
+	    alert1("Cannot check host names in zone $newzone{name}");
+	}
+	elsif ($in_use) {
+	    alert1("Domain name '$newdomain' already in use in zone " .
+		   "$newzone{name}!");
+	}
 	else {
-	    my $newzone = $newzone{name};
-
-	    if ($newzone =~ /^(.*)\.($zone)\.?$/) {
-		my $tmp = ".$1";
-		if ($host{domain} =~ /^($.)($tmp)$/) {
-		    my $newdomain = $1;
-		    print "(renaming host record from '$host{domain}' " .
-			  "to '$newdomain')<br>";
-		    $host{domain}=$newdomain;
-		}
-	    }
+	    my $olddomain = $host{domain};
+	    my $oldmx = $host{mx};
+	    $host{domain}=$newdomain;
 	    $host{zone}=$newzoneid;
 	    $host{mx}=-1;
 	    $res=update_host(\%host);
 	    unless ($res < 0 ) {
+		print "(renamed host record from '" .
+		      encode_entities($olddomain) . "' to '" .
+		      encode_entities($newdomain) . "')<br>"
+		  if ($newdomain ne $olddomain);
 		update_history($state->{uid},$state->{sid},1,
 			       "MOVE: $host_types{$host{type}} ",
 			       "domain: $host{domain} move: $zone --> " .
@@ -1681,6 +1752,9 @@ sub menu_handler {
 		success1("Host moved from $zone to $newzone{name}.");
 		return;
 	    }
+	    $host{domain}=$olddomain;
+	    $host{zone}=$zoneid;
+	    $host{mx}=$oldmx;
 	    alert1("Failed to move host to another zone ($res)");
 	}
     }

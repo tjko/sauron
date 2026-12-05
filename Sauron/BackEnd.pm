@@ -1902,7 +1902,7 @@ sub update_zone($) {
   $r=update_record('zones',$rec);
   if ($r < 0) { db_rollback(); return $r; }
 
-  return -199 unless ($rec->{type});
+  unless ($rec->{type}) { db_rollback(); return -199; }
   if ($rec->{type} eq 'M' || $rec->{type} eq 'C' || $rec->{type} eq 'A') {
     $hid=get_host_id($id,'@');
 
@@ -1915,6 +1915,7 @@ sub update_zone($) {
         if ($hid < 0) { db_rollback(); return -201; }
       } else {
         # For master zones, this should not happen - it's an error
+        db_rollback();
         return -200;
       }
     }
@@ -3238,11 +3239,11 @@ sub add_host($) {
   if ($rec->{domain} =~ /%\{id\}/) {
       my(@q);
       my $sql = 'select nextval((\'hosts_id_seq\'::text)::regclass);';
-      db_query($sql, \@q);
-      if ($q[0][0]) {
+      if (db_query($sql, \@q) >= 0 && $q[0][0]) {
 	  $rec->{hacked_id} = $q[0][0];
 	  $rec->{domain} =~ s/%\{id\}/$q[0][0]/;
       } else {
+	  db_rollback();
 	  return -10;
       }
   }
@@ -4165,13 +4166,13 @@ sub add_net($) {
   my($res,$id,$i);
   my($net);
 
-  db_begin();
-  $rec->{cdate}=time;
-  $rec->{cuser}=$muser;
-
   return -100 unless (is_cidr($rec->{net}));
   $net = new Net::IP($rec->{net});
   return -101 unless ($net);
+
+  db_begin();
+  $rec->{cdate}=time;
+  $rec->{cuser}=$muser;
 
   # Create ranges for subnets and virtual nets only. 2019-01-03 TVu
   unless ($rec->{subnet} =~ /^f/i && $rec->{dummy} =~ /^f/i) {
