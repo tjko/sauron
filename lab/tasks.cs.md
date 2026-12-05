@@ -90,10 +90,9 @@ síť v poli *Subnet*.
 
 Server `web1` z U1 dostal i IPv6 adresu. Doplňte hostu `web1.lab.example`
 adresu `2001:db8:10:1::160`: otevřete host, stiskněte *Edit*, zadejte adresu
-do prázdného řádku pod *IP address*, stiskněte vedle něj *Add* a pak
-*Apply*. Bez *Add* se adresa nepřidá, přestože Sauron ohlásí úspěšnou
-změnu. K nové adrese vytvoří AAAA i PTR záznam; přidat můžete jen adresy
-ze svých sítí.
+do prázdného řádku pod *IP address* a stiskněte *Apply* (*Add* vedle
+řádku přidá další prázdný řádek pro další adresu). K nové adrese vytvoří
+AAAA i PTR záznam; přidat můžete jen adresy ze svých sítí.
 
 *Kontroluje se:* AAAA záznam `web1`, jeho PTR záznam v zóně `ip6.arpa`,
 A záznam zůstává.
