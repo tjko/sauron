@@ -9,6 +9,9 @@ require Exporter;
 use Sauron::SetupIO;
 use Time::Local 'timelocal_nocheck';
 use Digest::MD5;
+use File::Basename ();
+use File::Spec;
+use Cwd ();
 use Crypt::Cipher::RC5;
 # use Net::Netmask;
 use POSIX qw(strftime);
@@ -71,6 +74,7 @@ $VERSION = '$Id:$ ';
 	     pwd_make
 	     pwd_check
 	     pwd_external_check
+	     random_hex
 	     fatal
 	     error
 	     show_hash
@@ -850,35 +854,77 @@ sub pwd_check($$) {
   return -2;
 }
 
+# pwd_external_check($cmd,$user,$password)
+#
+# Runs the program $cmd (a path, no arguments, no shell; a relative path is
+# taken from the current directory, as before) and writes
+# "$user $password\n" to its standard input; its output is discarded.
+# Returns the program's exit code (0 = password ok), 255 if the program was
+# killed by a signal, 127 if it cannot be executed, -1 if no process can be
+# started, 1 if $cmd is not an executable file, 2 if $user is empty or
+# contains CR/LF, 3 if $password is undefined or contains CR/LF.
+# Anything but 0 means the login is refused.
 sub pwd_external_check($$$) {
   my($cmd,$user,$password) = @_;
 
-  my($res);
+  my($res,$pipe,$pid);
 
-  return 1 unless ($cmd && -x $cmd);
+  return 1 unless ($cmd);
+  # make the path absolute first, so the file that is checked is the one
+  # that runs (exec of a bare name would search $PATH)
+  unless (File::Spec->file_name_is_absolute($cmd)) {
+    my $cwd = Cwd::getcwd();
+    unless (defined $cwd) {
+      write2log("pwd_external_check: no current directory for $cmd");
+      return 1;
+    }
+    $cmd = File::Spec->catfile($cwd,$cmd);
+  }
+  unless (-f $cmd && -x _) {
+    write2log("pwd_external_check: $cmd is not an executable file");
+    return 1;
+  }
   return 2 unless ($user);
   return 3 unless (defined $password);
 
-  open(OLDOUT,">&STDOUT");
-  open(OLDERR,">&STDERR");
-  open(STDOUT,"> /dev/null");
-  open(STDERR,">&STDOUT");
+  # user and password go to the program as one line "user password\n":
+  # a CR or LF in either one would inject another line
+  return 2 if ($user =~ /[\r\n]/);
+  return 3 if ($password =~ /[\r\n]/);
 
-  $res=-1;
-  if (open(PIPE,"| $cmd")) {
-    print PIPE "$user $password\n";
-    close(PIPE);
-    $res = $?;
+  # a program that exits without reading its input must not kill us with
+  # SIGPIPE; close() still gives its exit status in $?
+  local $SIG{PIPE} = 'IGNORE';
+
+  $pid = open($pipe,'|-');
+  unless (defined $pid) {
+    write2log("pwd_external_check: cannot fork for $cmd: $!");
+    return -1;
+  }
+  unless ($pid) {
+    # child: default SIGPIPE (an ignored one, ours or inherited from the
+    # web server, would pass to the program across exec), no output
+    $SIG{PIPE} = 'DEFAULT';
+    unless (open(STDOUT,'>','/dev/null') && open(STDERR,'>&',\*STDOUT)) {
+      write2log("pwd_external_check: cannot redirect output: $!");
+      POSIX::_exit(127);
+    }
+    { exec {$cmd} $cmd; }
+    write2log("pwd_external_check: cannot execute $cmd: $!");
+    POSIX::_exit(127);
   }
 
-  close(STDOUT);
-  close(STDERR);
+  print $pipe "$user $password\n";
+  close($pipe);
+  $res = $?;
 
-  open(STDOUT,">&OLDOUT");
-  open(STDERR,">&OLDERR");
-  close(OLDOUT);
-  close(OLDERR);
-
+  # killed by a signal (or core dump): exit code bits are 0, but the
+  # password was not accepted
+  if ($res & 127) {
+    write2log("pwd_external_check: $cmd killed by signal " . ($res & 127));
+    return 255;
+  }
+  # an exec failure is logged by the child
   return ($res >> 8);
 }
 
@@ -1256,6 +1302,23 @@ sub tsig_secret_decrypt($$$) {
   return $out;
 }
 
+
+
+# random_hex($bytes)
+#
+# Returns $bytes random bytes from /dev/urandom as a lowercase hex string
+# (2*$bytes characters), or undef if /dev/urandom cannot be read.
+sub random_hex($) {
+  my($bytes) = @_;
+  my($fh,$buf);
+
+  return undef unless ($bytes && $bytes > 0);
+  return undef unless (open($fh,'<:raw','/dev/urandom'));
+  my $n = read($fh,$buf,$bytes);
+  close($fh);
+  return undef unless (defined $n && $n == $bytes);
+  return unpack('H*',$buf);
+}
 
 1;
 # eof

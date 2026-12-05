@@ -7,7 +7,6 @@
 # All Rights Reserved.
 #
 use CGI qw/:standard *table/;
-use CGI::Carp 'fatalsToBrowser'; # debug stuff
 # use Net::Netmask;
 use Sauron::DB;
 use Sauron::Util;
@@ -583,11 +582,7 @@ sub logout($) { # **** 2020-09-16 TVu
   $u=$state{'user'};
   update_lastlog($state{uid},$state{sid},2,$remote_addr,$remote_host);
   logmsg("notice","user ($u) logged off from $remote_addr");
-  $c=cookie(-name=>"sauron-$SERVER_ID",
-	    -value=>'logged off',
-	    -expires=>'+1s',
-	    -path=>$script_path,
-	    -secure=>($SAURON_SECURE_COOKIES ? 1 :0));
+  $c=session_cookie($script_path,'logged off','+1s');
   remove_state($scookie);
 
 # Headers etc. not needed if user is logged out because web interface is blocked.
@@ -640,8 +635,8 @@ sub login_form($$) {
         p, '<small>You need to have cookies enabled for this site.</small>',
         '</div></div></div>';
 
-  # save arguments (allows linking to "pages" in Sauron)
-  foreach $arg (multi_param()) { print hidden($arg,scalar(param($arg))); }
+  # save navigation arguments (allows linking to "pages" in Sauron)
+  print login_forward_params();
 
   print end_form,
         end_html();
@@ -655,7 +650,7 @@ sub login_form($$) {
 
 sub login_auth() {
   my($u,$p);
-  my(%user,%h,$ticks,$pwd_chk,$arg,$arg_str);
+  my(%user,%h,$ticks,$pwd_chk,$arg_str);
   my($login_debug,$login_time,$login_debug_log);
 
   # 0 == no debug, 1 == debug on
@@ -680,14 +675,18 @@ sub login_auth() {
       $login_time,scalar localtime($login_time),$u;
   }
 
-  $p=~s/\ \t\n//g;
-  if (! (valid_safe_string($u,0) && valid_safe_string($p,255))) {
+  $u //= '';
+  $p //= '';
+  # reject control characters (TAB, CR, LF...) and over-long values; spaces
+  # and non-ASCII letters are kept, they may be part of a password
+  if ($u =~ /[\x00-\x1f\x7f]/ || $p =~ /[\x00-\x1f\x7f]/ ||
+      length($u) > 255 || length($p) > 255) {
     alert1("Invalid arguments!");
   }
-  if ($u eq '' || $p eq '') {
+  elsif ($u eq '' || $p eq '') {
     alert1("Username or password empty!");
   }
-  elsif ($u !~ /^[a-zA-Z0-9\-\.@]+$/) {
+  elsif ($u !~ /^[a-zA-Z0-9\-\.@]+\z/) {
     alert1("Invalid username!");
   }
   else {
@@ -697,7 +696,7 @@ sub login_auth() {
 	$pwd_chk=0;
       }
       elsif ($SAURON_AUTH_PROG) {
-	if (-x $SAURON_AUTH_PROG) {
+	if (-f $SAURON_AUTH_PROG && -x _) {
 	  $pwd_chk = pwd_external_check($SAURON_AUTH_PROG,$u,$p);
 	} else {
 	  alert2("Authentication services unavailable!");
@@ -726,10 +725,7 @@ sub login_auth() {
 	    unless(get_zone($state{'zoneid'},\%h));
 	}
 
-	foreach $arg (multi_param()) {
-	  next if ($arg =~ /^(login_name|login_pwd|login|submit)$/);
-	  $arg_str .= hidden($arg,scalar(param($arg)));
-	}
+	$arg_str = login_forward_params();
 
 	print '<div class="s-login-wrap">',
 	      '<div class="s-login-card">',

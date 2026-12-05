@@ -126,8 +126,10 @@ $DB_PASSWORD = "bar";
 #
 # $SAURON_AUTH_MODE = 0;
 
-# External authentication command/script.
-# This script should read one line from STDIN that contains username
+# External authentication program: the absolute path of an executable
+# file (a relative path is taken from the web server's current directory).
+# It is run directly, without a shell and without arguments.
+# It should read one line from STDIN that contains username
 # and password separated by whitespace and return: 
 #   0 = successful authnentication
 #   <nonzero> = failed (wrong password)

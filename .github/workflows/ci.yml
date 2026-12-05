@@ -58,7 +58,7 @@ jobs:
           PERL5LIB: ${{ github.workspace }}
         run: |
           set -e
-          prove -lv t/0*.t t/14-hosttype.t
+          prove -lv t/0*.t t/14-hosttype.t t/35-login-security.t
         shell: bash
 
   # =================================================================
