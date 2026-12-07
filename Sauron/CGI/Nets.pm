@@ -321,7 +321,7 @@ sub show_net_record($$)
   display_form(\%net,\%net_form);
 
   print '<div class="s-action-bar"><div class="s-action-bar__left">',
-        start_form(-method=>'GET',-action=>$selfurl),
+        start_form(-method=>'POST',-action=>$selfurl),
         hidden('menu','nets');
   print submit(-name=>'sub',-value=>'Edit'), ' ',
     submit(-name=>'sub',-value=>'Delete'), ' '

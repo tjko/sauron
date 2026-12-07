@@ -272,7 +272,7 @@ sub menu_handler {
 	  return;
       }
       print p,"Delete TLS profile \"$tls{name}\"?",
-	    start_form(-method=>'GET',-action=>$selfurl),
+	    start_form(-method=>'POST',-action=>$selfurl),
 	    hidden('menu','acls'),hidden('sub','Delete'),
 	    hidden('tls_id',$tls_id),p,
 	    submit(-name=>'tls_confirm',-value=>'Delete'),"  ",
@@ -339,7 +339,7 @@ sub menu_handler {
       my (@q,@lst,%lsth);
       db_query("SELECT COUNT(id) FROM cidr_entries WHERE acl=$id",\@q);
       print p,"$q[0][0] rules use this ACL.",
-            start_form(-method=>'GET',-action=>$selfurl);
+            start_form(-method=>'POST',-action=>$selfurl);
       if ($q[0][0] > 0) {
 	  get_acl_list($serverid,\%lsth,\@lst,0);
 	  print p,"Change references to this ACL to point to: ",

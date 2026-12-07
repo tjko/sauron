@@ -1006,7 +1006,7 @@ sub show_host_record($$)
     if ($host{expiration} > 0 && $host{expiration} < time());
   $host_form{cssclass} = 's-form s-form--alias'
     if ($host{type} == 101);
-  print p,start_form(-method=>'GET',-action=>$selfurl),
+  print p,start_form(-method=>'POST',-action=>$selfurl),
     hidden('menu','hosts'),hidden('h_id',$id);
   print '<div class="s-action-bar">',
     '<div class="s-action-bar__left">',
@@ -1659,7 +1659,7 @@ sub menu_handler {
 	# $newip=$host{ip}[1][1];
 	$newip = param('select_ip');
       }
-      print p,start_form(-method=>'GET',-action=>$selfurl),
+      print p,start_form(-method=>'POST',-action=>$selfurl),
             hidden('menu','hosts'),hidden('h_id',$id),hidden('sub','Move'),
             hidden('select_ip', param('select_ip')),
             hidden('move_confirm'),hidden('move_net'),p,
@@ -1772,7 +1772,7 @@ sub menu_handler {
     db_query("SELECT net FROM nets WHERE server=$serverid AND subnet=true " .
 	     "AND net >> " . db_encode_str($ip) . ";",\@q);
     print h2("Move host to another subnet or zone: ");
-    print p,start_form(-method=>'GET',-action=>$selfurl),
+    print p,start_form(-method=>'POST',-action=>$selfurl),
           hidden('menu','hosts'),hidden('h_id',$id),
           hidden('select_ip', param('select_ip')),
           hidden('sub','Move'),
@@ -2618,12 +2618,10 @@ sub menu_handler {
     }
     print '</table>';
 
-    my $params="bh_type=".param('bh_type')."&bh_order=".param('bh_order').
-             "&bh_net=".param('bh_net')."&bh_cidr=".param('bh_cidr').
-	     "&bh_stype=".param('bh_stype')."&bh_pattern=".param('bh_pattern').
-	     "&bh_search_txt=".param('bh_search_txt').
-	     "&bh_domain=".param('bh_domain')."&bh_domain_anydom=".param('bh_domain_anydom').
-	     "&bh_size=".param('bh_size')."&bh_grp=".param('bh_grp');
+    # values are URL-encoded: a search for "a&b" must stay one parameter
+    my $params=join('&', map { $_ . '=' . CGI::escape(param($_) // '') }
+		    qw(bh_type bh_order bh_net bh_cidr bh_stype bh_pattern
+		       bh_search_txt bh_domain bh_domain_anydom bh_size bh_grp));
 
     print '<nav class="s-pagination">';
     my $npage;

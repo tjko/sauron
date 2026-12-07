@@ -256,9 +256,11 @@ if ($scookie) {
     undef $scookie;
   }
 }
+csrf_set_session($scookie);
 
 unless ($scookie) {
   $new_cookie=make_cookie($script_path,\$scookie);
+  csrf_set_session($scookie);
   logmsg("notice","new connection from: $remote_addr ($scookie)");
   print header(-cookie=>$new_cookie,-charset=>$SAURON_CHARSET,
 	       -target=>'_top',-expires=>'now'),
@@ -266,6 +268,19 @@ unless ($scookie) {
   print theme_style_block();
   login_auth() if ($SAURON_AUTH_MODE==1);
   login_form("Welcome",$scookie);
+}
+
+# Login credentials only from the login form: POST with the form token of
+# the login-pending session (a link or a page of another site cannot log
+# the user in to an account of someone else).
+if ($state{'mode'} eq '1' && (param('login') // '') eq 'yes' &&
+    (request_method() ne 'POST' || !csrf_check())) {
+  logmsg("notice","login refused (not from the login form): $remote_addr");
+  print header(-charset=>$SAURON_CHARSET,-target=>'_top',-expires=>'now'),
+        start_html(-title=>"Sauron Login",theme_stylesheet_args());
+  print theme_style_block();
+  login_form("Login failed: the login form has expired, please try again.",
+	     $scookie);
 }
 
 # The UPDATE claims the login-pending session: of two login requests sent
@@ -341,6 +356,7 @@ unless ($SAURON_NO_REMOTE_ADDR_AUTH) {
     remove_state($scookie);
     undef %state;
     $new_cookie=make_cookie($script_path,\$scookie);
+    csrf_set_session($scookie);
     print header(-cookie=>$new_cookie,-charset=>$SAURON_CHARSET,
 		 -target=>'_top',-expires=>'now'),
       start_html(-title=>"Sauron Login",theme_stylesheet_args());
@@ -396,13 +412,26 @@ init_plugins($SAURON_PLUGINS);
 
 
 ########################################################################
+# A submitted form must carry the form token of the session (CSRF): a
+# request without it is served as the page it navigates to, without the
+# form data.
+my $csrf_refused = 0;
+unless (csrf_check()) {
+  logmsg("notice","form without a valid token refused for '$state{user}' " .
+	 "from $remote_addr");
+  csrf_drop_form_params();
+  $csrf_refused = 1;
+}
 
 if (param('csv')) {
   print header(-type=>'text/csv',-target=>'_new',-attachment=>'results.csv');
   #hosts_menu();
   #exit(0);
 } else {
-  print header(-charset=>$SAURON_CHARSET,-expires=>'now');
+  # GET forms carry the form token in the URL: keep it out of the Referer
+  # sent to other sites
+  print header(-charset=>$SAURON_CHARSET,-expires=>'now',
+	       -Referrer_Policy=>'same-origin');
   $refresh=meta({-http_equiv=>'Refresh',-content=>'1800'})
       if (is_superuser() && (defined(param('menu')) && param('menu') eq 'login') &&
 	  (defined(param('sub')) && param('sub') eq 'who'));
@@ -447,6 +476,10 @@ if (param('csv')) {
         "<main class=\"s-main\" id=\"main\">\n";
 }
 
+alert1("The form was not accepted: its security token is missing or " .
+       "belongs to an earlier session. Nothing was changed; please " .
+       "submit the form again.")
+  if ($csrf_refused);
 
 if ($menu eq 'about') {
   about_menu();
@@ -655,6 +688,8 @@ sub logout($) { # **** 2020-09-16 TVu
 sub login_form($$) {
   my($msg,$c)=@_;
   my($host,$arg);
+
+  csrf_set_session($c);
 
   $host = (self_url =~ /https?\:\/\/([^\/]+)\//) ? $1 : $SERVER_ID;
 
@@ -913,7 +948,8 @@ sub left_menu($) {
       next if (defined($$l[$i][2]) && $$l[$i][2] =~ /(^|\|)(\d{1,3})$/ && check_perms('level', $2, 1));
       my $name   = $$l[$i][0];
       my $ref    = $$l[$i][1];
-      my $u      = $ref ? "$url&$ref" : $url;
+      # a link that changes something (sub=save...) needs the form token
+      my $u      = $ref ? "$url&" . csrf_link($ref) : $url;
       my $cur_sub = param('sub') // '';
       my $active  = '';
       if ($ref) {
@@ -1003,6 +1039,7 @@ sub regenerate_session() {
   # load_state() also sets utmp.last; a row without it is removed by
   # fix_utmp() at the end of login_auth()
   html_error("Cannot create session") unless (load_state($scookie,\%state));
+  csrf_set_session($scookie);
   $state{'mode'} = $mode if (defined $mode);
   if ($old && $old ne $scookie && $old =~ /^[0-9A-Fa-f]+$/) {
     html_error("Cannot end the old session")

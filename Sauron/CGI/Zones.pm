@@ -873,6 +873,8 @@ sub menu_handler {
                        "<INPUT type=hidden name=sub value=CatalogGroups>" .
                        "<INPUT type=hidden name=grp_action value=delete>" .
                        "<INPUT type=hidden name=grp_del_name value=\"" . encode_entities($gname) . "\">" .
+                       # written by hand, so end_form() does not add the token
+                       "<INPUT type=hidden name=csrf_token value=\"" . (csrf_token() // '') . "\">" .
                        "<INPUT type=submit value=Delete></FORM>";
 
         print '<tr class="s-list__row">',

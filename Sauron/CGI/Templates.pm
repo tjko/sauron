@@ -391,7 +391,7 @@ sub menu_handler {
       undef @q;
       db_query("SELECT COUNT(id) FROM hosts WHERE mx=$mx_id;",\@q);
       print p,"$q[0][0] host records use this template.",
-	      start_form(-method=>'GET',-action=>$selfurl);
+	      start_form(-method=>'POST',-action=>$selfurl);
       if ($q[0][0] > 0) {
 	get_mx_template_list($zoneid,\%lsth,\@lst,$perms->{alevel});
 	print p,"Change those host records to point to: ",
@@ -438,7 +438,7 @@ sub menu_handler {
       undef @q;
       db_query("SELECT COUNT(id) FROM hosts WHERE wks=$wks_id;",\@q);
       print p,"$q[0][0] host records use this template.",
-	      start_form(-method=>'GET',-action=>$selfurl);
+	      start_form(-method=>'POST',-action=>$selfurl);
       if ($q[0][0] > 0) {
 	get_wks_template_list($serverid,\%lsth,\@lst,$perms->{alevel});
 	print p,"Change those host records to point to: ",
