@@ -218,6 +218,7 @@ sub top_menu($);
 sub left_menu($);
 sub init_plugins($);
 sub is_superuser();
+sub regenerate_session();
 
 #####################################################################
 
@@ -267,9 +268,18 @@ unless ($scookie) {
   login_form("Welcome",$scookie);
 }
 
-if ($state{'mode'} eq '1' && (param('login') // '') eq 'yes') {
+# The UPDATE claims the login-pending session: of two login requests sent
+# with it at once (a double-clicked Login) only one logs in, the other
+# gets the login form below.
+if ($state{'mode'} eq '1' && (param('login') // '') eq 'yes' &&
+    db_exec("UPDATE utmp SET mode=0 WHERE cookie='$scookie' AND mode=1") > 0) {
   logmsg("debug","login authentication: $remote_addr");
-  print header(-charset=>$SAURON_CHARSET,-target=>'_top',-expires=>'now'),
+  # a new session id for every login attempt: an id known before the
+  # login (e.g. planted by someone else) does not become an authenticated
+  # session
+  $new_cookie=regenerate_session();
+  print header(-cookie=>$new_cookie,-charset=>$SAURON_CHARSET,
+	       -target=>'_top',-expires=>'now'),
         start_html(-title=>"Sauron Login",theme_stylesheet_args());
   print theme_style_block();
   login_auth();
@@ -278,7 +288,12 @@ if ($state{'mode'} eq '1' && (param('login') // '') eq 'yes') {
 if ($state{'auth'} ne 'yes' || $pathinfo eq '/login') {
   logmsg("notice","reconnect from: $remote_addr");
   update_lastlog($state{uid},$state{sid},4,$remote_addr,$remote_host);
-  print header(-charset=>$SAURON_CHARSET,-target=>'_top',-expires=>'now'),
+  # login_auth() below logs in at once (web server authentication)
+  $new_cookie=regenerate_session() if ($SAURON_AUTH_MODE==1 && $remote_user);
+  # (an anonymous session of a user without a Sauron account gets a new id
+  # on each such request; the old rows expire with SAURON_USER_TIMEOUT)
+  print header(($new_cookie ? (-cookie=>$new_cookie) : ()),
+	       -charset=>$SAURON_CHARSET,-target=>'_top',-expires=>'now'),
         start_html(-title=>"Sauron Login",theme_stylesheet_args());
   print theme_style_block();
   login_auth() if ($SAURON_AUTH_MODE==1);
@@ -306,6 +321,37 @@ unless ($SAURON_NO_REMOTE_ADDR_AUTH) {
   }
 }
 
+# The session keeps the superuser flag from the login: check the account
+# again on every request, so a removed superuser flag, an expired or a
+# deleted account takes effect at once.
+{
+  my @u;
+  html_error("Cannot check user account")
+    if (db_query("SELECT id,superuser,expiration FROM users " .
+		 "WHERE username=" . db_encode_str($state{'user'} // ''),
+		 \@u) < 0);
+  # (SAURON_TEMP_LOCK is applied by top_menu() with the flag read here)
+  my $su = (@u > 0 && $u[0][1] eq 't' ? 'yes' : 'no');
+  if ((@u < 1 || $u[0][0] != ($state{'uid'} // 0) ||
+       ($u[0][2] && $u[0][2] <= time())) && $pathinfo ne '/logout') {
+    logmsg("notice","account no longer valid for session of '" .
+	   ($state{'user'} // '') . "' from $remote_addr");
+    # end the session as logout() does, then offer a new login
+    update_lastlog($state{uid},$state{sid},2,$remote_addr,$remote_host);
+    remove_state($scookie);
+    undef %state;
+    $new_cookie=make_cookie($script_path,\$scookie);
+    print header(-cookie=>$new_cookie,-charset=>$SAURON_CHARSET,
+		 -target=>'_top',-expires=>'now'),
+      start_html(-title=>"Sauron Login",theme_stylesheet_args());
+    print theme_style_block();
+    login_form("Your account is not valid. Login failed.",$scookie);
+  }
+  if ($su ne ($state{'superuser'} // 'no')) {
+    $state{'superuser'} = $su;
+    save_state($scookie,\%state);
+  }
+}
 
 $server=$state{'server'};
 $serverid=$state{'serverid'};
@@ -937,6 +983,37 @@ sub init_plugins($) {
     }
   }
 
+}
+
+# regenerate_session() -> cookie
+# Switch to a new session id: a new utmp row with a new random id and a
+# fresh %state (only the login mode is kept). Returns the cookie to send;
+# $scookie follows. The old row is not deleted but made anonymous (not
+# authenticated, no user): it only expires, and a request still sent with
+# it gets the login form without a new cookie, so it cannot replace the
+# new cookie in the browser (a double-clicked Login may thus show the
+# login form although the first click logged in; reloading shows the
+# logged-in page). This holds for the login form; with web server
+# authentication (SAURON_AUTH_MODE 1) such a request logs in again with
+# yet another id.
+sub regenerate_session() {
+  my $old = $scookie;
+  my $mode = $state{'mode'};
+  my $c = make_cookie($script_path,\$scookie);
+  # load_state() also sets utmp.last; a row without it is removed by
+  # fix_utmp() at the end of login_auth()
+  html_error("Cannot create session") unless (load_state($scookie,\%state));
+  $state{'mode'} = $mode if (defined $mode);
+  if ($old && $old ne $scookie && $old =~ /^[0-9A-Fa-f]+$/) {
+    html_error("Cannot end the old session")
+      if (db_exec("UPDATE utmp SET auth=false, superuser=false, mode=0, " .
+		  "uid=-1, sid=NULL, uname=NULL, login=0, " .
+		  "serverid=-1, server=NULL, zoneid=-1, zone=NULL, " .
+		  "searchopts=NULL, searchdomain=NULL, searchpattern=NULL " .
+		  "WHERE cookie='$old'") < 0);
+  }
+  logmsg("debug","session id replaced for $remote_addr");
+  return $c;
 }
 
 # verify first value is defined before testing against passed argument
