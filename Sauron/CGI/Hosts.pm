@@ -1601,7 +1601,9 @@ sub menu_handler {
       if (param('move_confirm2')) {
 	if (not is_cidr(param('new_ip'))) {
 	  alert1('Invalid IP!');
-	} elsif (ip_in_use($serverid,param('new_ip'))) {
+	} elsif ((my $in_use = ip_in_use($serverid,param('new_ip'))) < 0) {
+	  alert1('Cannot check whether the IP is in use!');
+	} elsif ($in_use) {
 	  alert1('IP already in use!');
 	} elsif (check_perms('ip',param('new_ip'),1)) {
 	  alert1('Invalid IP number: outside allowed range(s)');
@@ -1919,9 +1921,16 @@ sub menu_handler {
 		       $host{ip}[$i][1]);
 		$update_ok=0;
 	      }
-	      if (($old_ips[$i] ne $host{ip}[$i][1]) &&
-		  ($ip_count{_canonical_ip($host{ip}[$i][1])} > 1 ||
-		   ip_in_use($serverid,$host{ip}[$i][1]))) {
+	      my $in_use = 0;
+	      if ($old_ips[$i] ne $host{ip}[$i][1]) {
+		$in_use = ($ip_count{_canonical_ip($host{ip}[$i][1])} > 1 ? 1 :
+			   ip_in_use($serverid,$host{ip}[$i][1]));
+	      }
+	      if ($in_use < 0) {
+		alert2("Cannot check whether the IP number is in use: " .
+		       $host{ip}[$i][1]);
+		$update_ok=0;
+	      } elsif ($in_use) {
 		if ($allowdup) {
 		  warning1("IP number already in use (duplicate allowed): " .
 			   $host{ip}[$i][1]);
@@ -2792,11 +2801,16 @@ sub menu_handler {
   }
   if ($data{net} eq 'MANUAL' && not is_cidr($data{ip})) {
     alert1("IP number must be specified if using Manual IP!");
-  } elsif ($u_id=domain_in_use($zoneid,$data{domain})) {
+  } elsif (($u_id=domain_in_use($zoneid,$data{domain})) < 0) {
+    alert1("Cannot check whether the domain name is in use!");
+  } elsif ($u_id) {
     alert1("Domain name already in use!");
     print "Conflicting host: ",
        "<a href=\"$selfurl?menu=hosts&h_id=$u_id\">$data{domain}</a>.";
-  } elsif (is_cidr($data{ip}) && ip_in_use($serverid,$data{ip})) {
+  } elsif (is_cidr($data{ip}) &&
+	   ($tmp = ip_in_use($serverid,$data{ip})) < 0) {
+    alert1("Cannot check whether the IP number is in use!");
+  } elsif (is_cidr($data{ip}) && $tmp) {
     alert1("IP number already in use!");
   } elsif (check_perms('host',$data{domain},1)) {
     alert1("Invalid hostname: does not conform to your restrictions");
@@ -2936,13 +2950,13 @@ sub menu_handler {
 	    $p1 =~ s/${p3}/${p4}/;
 	    $data{domain}=$p1.$p2;
 	    $p3++;
-	} while hostname_in_use($zoneid, $data{domain});
+	} while (hostname_in_use($zoneid, $data{domain}) > 0);
       } else {
 	  $p3 = 2;
 	  do {
 	      $data{domain}=$p1.$p3.$p2;
 	      $p3++;
-	  } while hostname_in_use($zoneid, $data{domain});
+	  } while (hostname_in_use($zoneid, $data{domain}) > 0);
       }
     }
     # Use default host name template, if defined. TVu 02 Jun 2015
