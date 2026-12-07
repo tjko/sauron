@@ -14,11 +14,15 @@ use warnings;
 use FindBin;
 use lib "$FindBin::Bin/..";
 use Test::More;
+use File::Temp ();
 
-# Ensure DB.pm symlink exists for transitive imports
-my $db_link = "$FindBin::Bin/../Sauron/DB.pm";
-unless (-e $db_link) {
-    symlink("DB-DBI.pm", $db_link) or die "Cannot create DB.pm symlink: $!";
+# Ensure DB.pm symlink exists for transitive imports; in BEGIN, as
+# 'use Sauron::BackEnd' below loads Sauron/DB.pm at compile time.
+BEGIN {
+    my $db_link = "$FindBin::Bin/../Sauron/DB.pm";
+    unless (-e $db_link) {
+        symlink("DB-DBI.pm", $db_link) or die "Cannot create DB.pm symlink: $!";
+    }
 }
 
 our $SAURON_DNSNAME_CHECK_LEVEL = 0;
@@ -204,6 +208,63 @@ subtest 'get_free_ip_by_net' => sub {
     @rules = ();
     like(get_free_ip_by_net(1, $net6, '001122334455', '', 20),
          qr/^2001:db8::11:2233:4455$/i, 'policy 20: address from the MAC');
+};
+
+# The legacy Pg.pm backend (--with-Pg): db_query() must report a failed
+# query and db_encode_str() must quote as DB-DBI.pm does. Pg.pm is replaced
+# by a stub; DB-Pg.pm declares package Sauron::DB as well, so it is loaded
+# in a separate perl.
+subtest 'DB-Pg.pm adapter' => sub {
+    my $dir = File::Temp->newdir;
+    open(my $fh, '>', "$dir/Pg.pm") or die "Cannot write stub: $!";
+    print $fh <<'STUB';
+package Pg;
+use Exporter 'import';
+our @EXPORT = qw(PGRES_CONNECTION_OK PGRES_COMMAND_OK PGRES_TUPLES_OK);
+sub PGRES_CONNECTION_OK () { 0 }
+sub PGRES_COMMAND_OK () { 1 }
+sub PGRES_TUPLES_OK () { 2 }
+our ($STATUS, @ROWS);
+sub connectdb { return bless {}, 'Pg::Conn' }
+package Pg::Conn;
+sub status { 0 }
+sub errorMessage { 'stub error' }
+sub exec { return bless {}, 'Pg::Res' }
+package Pg::Res;
+sub resultStatus { $Pg::STATUS }
+sub ntuples { scalar @Pg::ROWS }
+sub nfields { @Pg::ROWS ? scalar @{$Pg::ROWS[0]} : 0 }
+sub getvalue { $Pg::ROWS[$_[1]][$_[2]] }
+1;
+STUB
+    close($fh);
+    my $script = <<'PERL';
+require Pg;
+{ no warnings 'redefine'; *Sys::Syslog::syslog = sub {}; }
+require 'Sauron/DB-Pg.pm';
+Sauron::DB->import;
+db_connect2() or die "connect";
+my @q = ([9]);
+$Pg::STATUS = 7; @Pg::ROWS = ([1]);   # PGRES_FATAL_ERROR
+print "fail=", db_query('SELECT 1', \@q), " rows=", scalar(@q),
+      " err=", db_lasterrormsg(), "\n";
+$Pg::STATUS = 2; @Pg::ROWS = ([1], [2]);
+print "ok=", db_query('SELECT 1', \@q), " rows=", scalar(@q), "\n";
+$Pg::STATUS = 1;
+print "cmd=", db_query('SET x=1', \@q), "\n";
+print "enc=", join('|', db_encode_str("o'b"), db_encode_str("a\\b'c"),
+                   db_encode_str('')), "\n";
+PERL
+    open(my $ph, '-|', $^X, "-I$dir", "-I$FindBin::Bin/..", '-e', $script)
+        or die "Cannot run perl: $!";
+    my $out = do { local $/; <$ph> } // '';
+    close($ph);
+    diag($out) if ($out !~ /^enc=/m);
+    like($out, qr/^fail=-2 rows=0 err=stub error$/m, 'failed query: -2, no rows');
+    like($out, qr/^ok=0 rows=2$/m, 'query ok: 0 and the rows');
+    like($out, qr/^cmd=0$/m, 'command ok: 0');
+    my ($enc) = $out =~ /^enc=(.*)$/m;
+    is($enc, q{'o''b'|e'a\\\\b''c'|NULL}, 'db_encode_str quotes as DB-DBI.pm');
 };
 
 done_testing();

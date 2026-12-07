@@ -2940,6 +2940,7 @@ sub menu_handler {
     $type=$host{type};
     param('copy_id',$id);
     param('sub','add');
+    my $in_use;
     if ($host{domain} =~ /^([^\.]+)(\..*)?$/) {
       $p1=$1; $p2=$2;
       if ($p1 =~ /(\d+)/) {
@@ -2950,14 +2951,22 @@ sub menu_handler {
 	    $p1 =~ s/${p3}/${p4}/;
 	    $data{domain}=$p1.$p2;
 	    $p3++;
-	} while (hostname_in_use($zoneid, $data{domain}) > 0);
+	    $in_use = hostname_in_use($zoneid, $data{domain});
+	} while ($in_use > 0);
       } else {
 	  $p3 = 2;
 	  do {
 	      $data{domain}=$p1.$p3.$p2;
 	      $p3++;
-	  } while (hostname_in_use($zoneid, $data{domain}) > 0);
+	      $in_use = hostname_in_use($zoneid, $data{domain});
+	  } while ($in_use > 0);
       }
+    }
+    # -3: the check failed, do not offer a name that may be in use
+    # (-1/-2, invalid zone or label, are left to the Add form checks)
+    if (defined $in_use && $in_use == -3) {
+      alert1("Cannot check whether host name $data{domain} is in use!");
+      return;
     }
     # Use default host name template, if defined. TVu 02 Jun 2015
     if ($perms->{defhost}) {

@@ -162,15 +162,25 @@ sub db_query($$;@) {
 
   undef @{$aref};
 
-  if ($result = $db_connection_handle->exec($sqlstr)) {
-    if (($status = $result->resultStatus) == 2) {
-      for $i (0..$result->ntuples - 1) {
-	for $j (0..$result->nfields - 1) {
-	  $$aref[$i][$j] = $result->getvalue($i,$j);
-	}
+  # Returns 0 on success, -1 if the query could not be sent, -2 if it
+  # failed (as DB-DBI.pm: prepare/execute); the rows are left empty.
+  unless ($result = $db_connection_handle->exec($sqlstr)) {
+    $db_last_error_msg = $db_connection_handle->errorMessage;
+    return -1;
+  }
+  $status = $result->resultStatus;
+  if ($status != PGRES_TUPLES_OK && $status != PGRES_COMMAND_OK) {
+    $db_last_error_msg = $db_connection_handle->errorMessage;
+    return -2;
+  }
+  if ($status == PGRES_TUPLES_OK) {
+    for $i (0..$result->ntuples - 1) {
+      for $j (0..$result->nfields - 1) {
+	$$aref[$i][$j] = $result->getvalue($i,$j);
       }
     }
   }
+  return 0;
 }
 
 
@@ -240,9 +250,11 @@ sub db_encode_str($) {
   my($str) = @_;
 
   return "NULL" if ($str eq '');
+  # As DB-DBI.pm: '' for a quote, and an E'' literal when there are
+  # backslashes (with standard_conforming_strings on, \' does not escape).
   $str =~ s/\\/\\\\/g;
-  $str =~ s/\'/\\\'/g;
-  return "'" . $str . "'";
+  $str =~ s/\'/\'\'/g;
+  return ($str =~ /\\/ ? 'e' : '') . "'" . $str . "'";
 }
 
 
