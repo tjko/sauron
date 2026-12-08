@@ -35,6 +35,7 @@ unless ($DB_DSN) {
 
 use Sauron::DB;
 use Sauron::Util;
+require Sauron::BackEnd;
 
 db_connect2() or plan skip_all => 'Cannot connect to test database';
 
@@ -160,6 +161,33 @@ ok(!$set, '... and a request sent with it during the login does not ' .
 ($out) = run_cgi($after, menu => 'servers');
 ok(logged_in($out), 'the new session id gives access');
 is(utmp_row($after)->[1], 't', 'session is a superuser session');
+
+# The replaced session stays retired (mode -1): a request that loaded it
+# before the login and saves its state afterwards does not make it
+# authenticated again, and the login form shown for it does not make it
+# login-pending again (a delayed login with it would replace the cookie).
+subtest 'the replaced session stays retired' => sub {
+    my ($hex) = $before =~ /=([0-9A-Fa-f]+)$/;
+    my @m;
+    db_query("SELECT mode FROM utmp WHERE cookie='$hex'", \@m);
+    is($m[0][0], -1, 'the replaced session is retired');
+    # a request that loaded the session as logged in saves it late
+    Sauron::BackEnd::save_state($hex, { auth => 'yes', superuser => 'yes',
+                                        uid => $uid, user => $user,
+                                        addr => '127.0.0.1', mode => 0 });
+    is_deeply(utmp_row($before), ['f', 'f', -1],
+              'a late save_state() does not authenticate it again');
+    my ($o, $c) = run_cgi($before, menu => 'servers');
+    ok(!logged_in($o), '... and it gives no access');
+    ok(!$c, '... and sends no new cookie');
+    @m = ();
+    db_query("SELECT mode FROM utmp WHERE cookie='$hex'", \@m);
+    is($m[0][0], -1, 'the login form shown for it does not re-arm the login');
+    ($o, $c) = run_cgi($before, login => 'yes', login_name => $user,
+                       login_pwd => $pwd);
+    unlike($o, qr/Login ok/, 'a delayed login with it does not log in');
+    ok(!$c, '... and sends no new cookie');
+};
 
 subtest 'failed login replaces the session id too' => sub {
     my ($o, $c0) = run_cgi('');

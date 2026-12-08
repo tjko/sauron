@@ -270,9 +270,11 @@ unless ($scookie) {
 
 # The UPDATE claims the login-pending session: of two login requests sent
 # with it at once (a double-clicked Login) only one logs in, the other
-# gets the login form below.
+# gets the login form below. (RETURNING: the legacy Pg backend's db_exec()
+# counts returned rows only.)
 if ($state{'mode'} eq '1' && (param('login') // '') eq 'yes' &&
-    db_exec("UPDATE utmp SET mode=0 WHERE cookie='$scookie' AND mode=1") > 0) {
+    db_exec("UPDATE utmp SET mode=0 WHERE cookie='$scookie' AND mode=1 " .
+	    "RETURNING mode") > 0) {
   logmsg("debug","login authentication: $remote_addr");
   # a new session id for every login attempt: an id known before the
   # login (e.g. planted by someone else) does not become an authenticated
@@ -988,9 +990,12 @@ sub init_plugins($) {
 # regenerate_session() -> cookie
 # Switch to a new session id: a new utmp row with a new random id and a
 # fresh %state (only the login mode is kept). Returns the cookie to send;
-# $scookie follows. The old row is not deleted but made anonymous (not
-# authenticated, no user): it only expires, and a request still sent with
-# it gets the login form without a new cookie, so it cannot replace the
+# $scookie follows. The old row is not deleted but retired: anonymous (not
+# authenticated, no user) with mode -1, which save_state() never
+# overwrites (a request that loaded the old session earlier cannot make it
+# authenticated again, login_form() cannot make it login-pending again)
+# and load_state() does not keep alive. It only expires, and a request
+# still sent with it gets the login form without a new cookie, so it cannot replace the
 # new cookie in the browser (a double-clicked Login may thus show the
 # login form although the first click logged in; reloading shows the
 # logged-in page). This holds for the login form; with web server
@@ -1003,10 +1008,10 @@ sub regenerate_session() {
   # load_state() also sets utmp.last; a row without it is removed by
   # fix_utmp() at the end of login_auth()
   html_error("Cannot create session") unless (load_state($scookie,\%state));
-  $state{'mode'} = $mode if (defined $mode);
+  $state{'mode'} = $mode if (defined $mode && $mode ne '-1');
   if ($old && $old ne $scookie && $old =~ /^[0-9A-Fa-f]+$/) {
     html_error("Cannot end the old session")
-      if (db_exec("UPDATE utmp SET auth=false, superuser=false, mode=0, " .
+      if (db_exec("UPDATE utmp SET auth=false, superuser=false, mode=-1, " .
 		  "uid=-1, sid=NULL, uname=NULL, login=0, " .
 		  "serverid=-1, server=NULL, zoneid=-1, zone=NULL, " .
 		  "searchopts=NULL, searchdomain=NULL, searchpattern=NULL " .
