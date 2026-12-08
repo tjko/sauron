@@ -366,7 +366,7 @@ sub apply_change {
 	my ($request_id) = @_;
 	my (@rq, @usr, @srv);
 	my ($operation, $host_id, $change_data, $original_data, $requestor_id, $zone_id);
-	my ($requestor_name, $status, $conflict_msg);
+	my ($requestor_name, $status, $conflict_msg, $check_failed);
 
 	db_query("SELECT requestor_id, operation, host_id, change_data, original_data, zone_id " .
 		 "FROM dns_change_requests WHERE id = \$1", \@rq, $request_id);
@@ -386,10 +386,21 @@ sub apply_change {
 
 	# ===== CONFLICT CHECK =====
 	# Get server_id for conflict checking
-	db_query("SELECT server FROM zones WHERE id = \$1", \@srv, $zone_id);
+	if (db_query("SELECT server FROM zones WHERE id = \$1", \@srv, $zone_id) < 0) {
+		write2log("approval: cannot read zone $zone_id for request $request_id");
+		_audit($request_id, undef, 'system', 'X', undef, 'Conflict check failed: database error');
+		return 0;
+	}
 	my $server_id = (@srv > 0 ? $srv[0][0] : 0);
 
-	$conflict_msg = _check_resource_conflict($operation, $host_id, $zone_id, $server_id, $rec, $request_id);
+	($conflict_msg, $check_failed) = _check_resource_conflict($operation, $host_id, $zone_id, $server_id, $rec, $request_id);
+	if ($check_failed) {
+		# not a conflict: do not reject the request; it stays pending,
+		# as when applying it fails below
+		write2log("approval: $conflict_msg for request $request_id");
+		_audit($request_id, undef, 'system', 'X', undef, $conflict_msg);
+		return 0;
+	}
 	if (defined $conflict_msg) {
 		write2log("approval: $conflict_msg for request $request_id");
 		_audit($request_id, undef, 'system', 'X', undef, $conflict_msg);
@@ -629,7 +640,8 @@ sub _audit {
 
 # _check_resource_conflict($operation, $host_id, $zone_id, $server_id, $rec_ref, $request_id)
 # Check if the resource (IP/domain) conflicts with existing hosts or other pending requests
-# Returns: undef if no conflict, or conflict message string if conflict detected
+# Returns: undef if no conflict, or conflict message string if conflict detected;
+# (message, 1) if the check itself failed (database error)
 sub _check_resource_conflict {
 	my ($operation, $host_id, $zone_id, $server_id, $rec_ref, $request_id) = @_;
 	return undef unless (defined $rec_ref && ref($rec_ref) eq 'HASH');
@@ -638,7 +650,9 @@ sub _check_resource_conflict {
 		# For ADD: check both domain and IP
 		if (defined $rec_ref->{domain}) {
 			my ($conflict_source, $conflict_id) = domain_in_use_with_pending($zone_id, $rec_ref->{domain}, $request_id);
-			if (defined $conflict_source) {
+			if (defined $conflict_source && $conflict_source eq 'error') {
+				return ("Cannot check domain " . $rec_ref->{domain} . ": database error", 1);
+			} elsif (defined $conflict_source) {
 				return "Domain conflict: " . $rec_ref->{domain} . " already in use (in $conflict_source)";
 			}
 		}
@@ -646,7 +660,9 @@ sub _check_resource_conflict {
 		if (defined $rec_ref->{ip} && @{$rec_ref->{ip}} > 0) {
 			my $ip = $rec_ref->{ip}[0][1];
 			my ($conflict_source, $conflict_id) = ip_in_use_with_pending($server_id, $ip, $request_id);
-			if (defined $conflict_source) {
+			if (defined $conflict_source && $conflict_source eq 'error') {
+				return ("Cannot check IP $ip: database error", 1);
+			} elsif (defined $conflict_source) {
 				return "IP conflict: $ip already in use (in $conflict_source)";
 			}
 		}
@@ -663,7 +679,9 @@ sub _check_resource_conflict {
 				my $ip = $row->[1];
 				next if (!defined $ip || $ip eq '');
 				my ($conflict_source, $conflict_id) = ip_in_use_with_pending($server_id, $ip, $request_id, $host_id);
-				if (defined $conflict_source) {
+				if (defined $conflict_source && $conflict_source eq 'error') {
+					return ("Cannot check IP $ip: database error", 1);
+				} elsif (defined $conflict_source) {
 					return "IP conflict on modify: $ip already in use (in $conflict_source)";
 				}
 			}

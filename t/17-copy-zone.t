@@ -90,5 +90,37 @@ subtest 'copy_records reports query failure' => sub {
     ok($res < 0, "copy_records fails on SELECT error") or diag("res=$res");
 };
 
+# A failed query of the records to copy used to leave an empty result:
+# the copy went on and was committed without the records (no A records
+# when the host id map was empty), reported as a success
+# (GitHub issue svamberg/sauron#27).
+my %copy_query = (
+    -25 => qr/FROM mx_templates WHERE zone=/,
+    -26 => qr/FROM hosts a, hosts b/,
+    -27 => qr/SELECT alias FROM hosts/,
+    -28 => qr/SELECT ether_alias FROM hosts/,
+    -29 => qr/FROM arec_entries a, hosts h/,
+);
+for my $code (sort { $b <=> $a } keys %copy_query) {
+    subtest "copy_zone fails when a query fails ($code)" => sub {
+        no warnings 'redefine';
+        local *Sauron::BackEnd::db_query = sub($$;@) {
+            return -2 if ($_[0] =~ $copy_query{$code});
+            return &Sauron::DB::db_query(@_);
+        };
+        my $res = copy_zone($zoneid, $srvid, 'copy-fail.example.', 0);
+        is($res, $code, "copy_zone returns $code");
+
+        my $ok = eval { db_begin() };
+        ok($ok, 'no transaction left open');
+        if ($ok) { db_rollback(); } else { eval { db_rollback() }; }
+
+        my @z;
+        Sauron::DB::db_query("SELECT id FROM zones WHERE server=$srvid " .
+                             "AND name='copy-fail.example.'", \@z);
+        is(scalar(@z), 0, 'the half copied zone was rolled back');
+    };
+}
+
 cleanup();
 done_testing();
