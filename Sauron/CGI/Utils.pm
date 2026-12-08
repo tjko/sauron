@@ -364,6 +364,9 @@ sub csrf_check() {
   return 1 if (navigation_request());
   my $t = param('csrf_token');
   return 0 unless (defined $csrf_token && defined $t && !ref($t));
+  # a token is 64 hex digits; anything else (also wide characters from
+  # decoded UTF-8 input, which sha256_hex() dies on) is refused here
+  return 0 unless ($t =~ /\A[0-9a-f]{64}\z/);
   # compare hashes: the time taken does not tell how much of $t is right
   return (Digest::SHA::sha256_hex($t) eq Digest::SHA::sha256_hex($csrf_token)
 	  ? 1 : 0);

@@ -85,6 +85,12 @@ subtest 'other requests need the token' => sub {
         request('POST', "$q&csrf_token=$token");
         ok(csrf_check(), '... accepted with the token');
     }
+    # wide characters (UTF-8 input decoded) must not make the check die
+    request('POST', 'menu=login&sub=save&csrf_token=x');
+    param('csrf_token', "\x{100}" x 64);
+    ok(!eval { csrf_check() } && !$@, 'a token with wide characters is refused');
+    param('csrf_token', uc($token));
+    ok(!csrf_check(), 'a token in upper case is refused');
     csrf_set_session(undef);
     request('POST', 'menu=login&sub=save&csrf_token=');
     ok(!csrf_check(), 'no session: an empty token is refused');
