@@ -47,7 +47,12 @@ my $uid     = 960005;
 my $user    = 'ctxbar-test';
 my $pwd     = 'ctxbar-test-pwd';
 
+# sessions the test created (the one replaced at login becomes anonymous)
+my @sessions;
+
 sub cleanup {
+    my $anon = join(',', map { /=([0-9A-Fa-f]+)$/ ? "'$1'" : () } @sessions);
+    db_exec("DELETE FROM utmp WHERE cookie IN ($anon)") if ($anon);
     for my $sql ("DELETE FROM utmp WHERE uid=$uid",
                  "DELETE FROM lastlog WHERE uid=$uid",
                  "DELETE FROM users WHERE id=$uid",
@@ -88,7 +93,13 @@ sub run_cgi {
     local $/;
     my $out = <$fh>;
     close($fh);
-    return $out // '';
+    $out //= '';
+    # the session id is replaced at login: follow the cookie sent
+    if ($out =~ /^Set-Cookie:\s*(sauron-[^=;\s]+=[0-9A-Fa-f]+)/mi) {
+        $cookie = $1;
+        push @sessions, $cookie;
+    }
+    return $out;
 }
 
 # Selection carried by the s-ctx-update span: [server, serverid, zone, zoneid]

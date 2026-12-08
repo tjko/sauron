@@ -5377,9 +5377,11 @@ sub save_state($$) {
   $other.=", searchdomain=". db_encode_str($state->{'searchdomain'}) . " ";
   $other.=", searchpattern=". db_encode_str($state->{'searchpattern'}) . " ";
 
+  # mode -1: a session retired at login (sauron.cgi regenerate_session()),
+  # it is never brought back
   $res=db_exec("UPDATE utmp SET auth=$s_auth, mode=$s_mode " .
 	       ", superuser=$s_superuser $other " .
-	       "WHERE cookie='$id';");
+	       "WHERE cookie='$id' AND mode IS DISTINCT FROM -1;");
 
   return ($res < 0 ? -2 : 1);
 }
@@ -5423,7 +5425,9 @@ sub load_state($$) {
     $state->{'superuser'}='yes' if ($q[0][14] eq 't' || $q[0][14] == 1);
     $state->{'sid'}=$q[0][15];
 
-    db_exec("UPDATE utmp SET last=" . time() . " WHERE cookie='$id';");
+    # a retired session (mode -1) is not kept alive: it expires
+    db_exec("UPDATE utmp SET last=" . time() . " WHERE cookie='$id' " .
+	    "AND mode IS DISTINCT FROM -1;");
     return 1;
   }
 
