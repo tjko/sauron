@@ -993,7 +993,7 @@ sub form_magic($$$) {
   my($prefix,$data,$form) = @_;
   my($i,$j,$k,$n,$key,$rec,$a,$formdata,$h_bg,$e_str,$p1,$p2,$val,$e,$enum);
   my($values,$ip,$t,@lst,%lsth,%tmpl_rec,$maxlen,$len,@q,$tmp,$def_info,$id);
-  my($invalid_host,$unknown_host,%host,$tmpd,$tmpm,$tmpy,$no_aster);
+  my($invalid_host,$unknown_host,$check_failed,%host,$tmpd,$tmpm,$tmpy,$no_aster);
 
 
   form_get_defaults($form);
@@ -1489,6 +1489,7 @@ sub form_magic($$$) {
 	    $unknown_host=0;
 	  } else { $invalid_host=1; }
 	}
+	elsif ($id == -2) { $check_failed=1; } # database error
 	else { $unknown_host=1; }
       }
       $a=0 unless ($a > 0);
@@ -1511,6 +1512,8 @@ sub form_magic($$$) {
 	if ($unknown_host);
       print '<br><span class="s-form__error">Invalid host!</span>'
 	if ($invalid_host);
+      print '<br><span class="s-form__error">Cannot look up the host!</span>'
+	if ($check_failed);
       print "</TD>",
 	td(submit(-name=>$prefix."_".$rec->{tag}."_add",-value=>'Add'));
       print "</TR></TABLE></TD>\n";

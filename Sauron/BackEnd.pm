@@ -252,6 +252,9 @@ sub get_db_version() {
 }
 
 
+# auto_address($serverid, $net) -> first free address of the auto address
+# range of the net, or an error message (not a CIDR) if there is none or a
+# database query failed.
 sub auto_address($$) {
   my($serverid,$net) = @_;
   my(@q,$s,$e,$i,$j,%h, $family);
@@ -260,8 +263,9 @@ sub auto_address($$) {
   return 'Invalid net'  unless (is_cidr($net));
   return 'Invalid ip ' unless ($family = new Net::IP($net)->version());
 
-  db_query("SELECT net,range_start,range_end FROM nets " .
-	   "WHERE server=$serverid AND net = '$net';",\@q);
+  return 'Database error'
+    if (db_query("SELECT net,range_start,range_end FROM nets " .
+		 "WHERE server=$serverid AND net = '$net';",\@q) < 0);
   return "No auto address range defined for this net: $net ".
          "($q[0][0],$q[0][1],$q[0][2]) "
 	   unless (is_cidr($q[0][1]) && is_cidr($q[0][2]));
@@ -270,9 +274,11 @@ sub auto_address($$) {
   my $rangeIP = new Net::IP($q[0][1] . " - " . $q[0][2]) or return 'Invalid auto address range';
 
   undef @q;
-  db_query("SELECT a.ip FROM hosts h, a_entries a, zones z " .
-	   "WHERE z.server=$serverid AND h.zone=z.id AND a.host=h.id " .
-	   " AND '$net' >> a.ip ORDER BY a.ip;",\@q);
+  # without the used addresses every address would look free
+  return 'Database error'
+    if (db_query("SELECT a.ip FROM hosts h, a_entries a, zones z " .
+		 "WHERE z.server=$serverid AND h.zone=z.id AND a.host=h.id " .
+		 " AND '$net' >> a.ip ORDER BY a.ip;",\@q) < 0);
 
   my @usedIP;
   push @usedIP, $_ foreach @q;
@@ -291,6 +297,8 @@ sub auto_address($$) {
   return "No free addresses left";
 }
 
+# next_free_ip($serverid, $ip) -> next free address after $ip in its net,
+# or '' if there is none, the arguments are invalid or a query failed.
 sub next_free_ip($$)
 {
   my($serverid,$ip) = @_;
@@ -306,12 +314,14 @@ sub next_free_ip($$)
   #Need global config
   #$firstIPshift += 2 ** 16 if $family == 6;
 
-  db_query("SELECT net FROM nets WHERE server=$serverid AND net >> '$ip' " .
-	   "ORDER BY masklen(net) DESC LIMIT 1",\@q);
+  return '' if (db_query("SELECT net FROM nets WHERE server=$serverid " .
+			 "AND net >> '$ip' ORDER BY masklen(net) DESC LIMIT 1",
+			 \@q) < 0);
   return '' unless (@q > 0);
-  db_query("SELECT a.ip FROM hosts h , a_entries a, zones z " .
-	   "WHERE z.server=$serverid AND h.zone=z.id AND a.host=h.id " .
-	   " AND '$q[0][0]' >> a.ip ORDER BY a.ip;",\@ips);
+  return '' if (db_query("SELECT a.ip FROM hosts h , a_entries a, zones z " .
+			 "WHERE z.server=$serverid AND h.zone=z.id " .
+			 "AND a.host=h.id AND '$q[0][0]' >> a.ip " .
+			 "ORDER BY a.ip;",\@ips) < 0);
 
   my $rangeIP = new Net::IP($q[0][0]) or return '';
   my $m_ip = new Net::IP($ip) or return '';
@@ -337,30 +347,39 @@ sub next_free_ip($$)
 
 }
 
+# ip_in_use($serverid, $ip) -> 1 if a host of the server has the address,
+# 0 if not; -1 invalid server id, -2 invalid address, -3 database error.
+# A negative value is true: test it before treating the result as a boolean.
 sub ip_in_use($$) {
   my($serverid,$ip)=@_;
   my(@q);
 
   return -1 unless ($serverid > 0);
   return -2 unless (is_cidr($ip));
-  db_query("SELECT a.id FROM hosts h, a_entries a, zones z " .
-	   "WHERE z.server=$serverid AND h.zone=z.id AND a.host=h.id " .
-	   " AND a.ip = '$ip';",\@q);
-  return 1 if ($q[0][0] > 0);
+  return -3 if (db_query("SELECT a.id FROM hosts h, a_entries a, zones z " .
+			 "WHERE z.server=$serverid AND h.zone=z.id " .
+			 "AND a.host=h.id AND a.ip = '$ip';",\@q) < 0);
+  return 1 if (@q > 0 && $q[0][0] > 0);
   return 0;
 }
 
+# domain_in_use($zoneid, $domain) -> id of the host with this name in the
+# zone, 0 if there is none; -1 invalid zone id, -2 database error.
 sub domain_in_use($$) {
   my($zoneid,$domain)=@_;
   my(@q);
 
   return -1 unless ($zoneid > 0);
-  db_query("SELECT h.id FROM hosts h ".
-	   "WHERE h.zone=$zoneid AND domain='$domain';",\@q);
-  return $q[0][0] if ($q[0][0] > 0);
+  return -2 if (db_query("SELECT h.id FROM hosts h ".
+			 "WHERE h.zone=$zoneid AND domain=" .
+			 db_encode_str($domain) . ";",\@q) < 0);
+  return $q[0][0] if (@q > 0 && $q[0][0] > 0);
   return 0;
 }
 
+# hostname_in_use($zoneid, $hostname) -> id of a host in the zone whose
+# first label is the first label of $hostname, 0 if there is none;
+# -1 invalid zone id, -2 invalid host name, -3 database error.
 sub hostname_in_use($$) {
   my($zoneid,$hostname)=@_;
   my(@q,$domain);
@@ -368,10 +387,10 @@ sub hostname_in_use($$) {
   return -1 unless ($zoneid > 0);
   return -2 unless ($hostname =~ /^([A-Za-z0-9\-]+)(\.|$)/);
   $domain=$1;
-  db_query("SELECT h.id FROM hosts h ".
-#	   "WHERE h.zone=$zoneid AND domain ~* '^$domain(\\\\.|\$)';",\@q);
-	   "WHERE h.zone=$zoneid AND domain ~* " . db_encode_str("^$domain(\\.|\$)") . ";",\@q);
-  return $q[0][0] if ($q[0][0] > 0);
+  return -3 if (db_query("SELECT h.id FROM hosts h ".
+			 "WHERE h.zone=$zoneid AND domain ~* " .
+			 db_encode_str("^$domain(\\.|\$)") . ";",\@q) < 0);
+  return $q[0][0] if (@q > 0 && $q[0][0] > 0);
   return 0;
 }
 
@@ -380,7 +399,8 @@ sub hostname_in_use($$) {
 # Check if IP is in use by a host of the server OR claimed by a pending
 # dns_change_request in a zone of the server. The given request and host
 # (and other requests for that host) are not counted.
-# Returns: (undef, undef) if free, ('hosts', host_id) if in hosts, ('pending', req_id) if in pending request
+# Returns: (undef, undef) if free, ('hosts', host_id) if in hosts, ('pending', req_id) if in pending request,
+# ('error', -3) if a database query failed, (-1, -1)/(-2, -2) for an invalid server id/address
 sub ip_in_use_with_pending($$$;$) {
   my($serverid,$ip,$exclude_request_id,$exclude_host_id)=@_;
   my(@q);
@@ -391,11 +411,12 @@ sub ip_in_use_with_pending($$$;$) {
   $exclude_host_id = int($exclude_host_id || 0);
 
   # Check in hosts table (including a_entries)
-  db_query("SELECT a.host FROM hosts h, a_entries a, zones z " .
-	   "WHERE z.server=$serverid AND h.zone=z.id AND a.host=h.id " .
-	   " AND a.ip = " . db_encode_str($ip) .
-	   ($exclude_host_id > 0 ? " AND a.host != $exclude_host_id" : "") .
-	   " LIMIT 1;",\@q);
+  return ('error', -3)
+    if (db_query("SELECT a.host FROM hosts h, a_entries a, zones z " .
+		 "WHERE z.server=$serverid AND h.zone=z.id AND a.host=h.id " .
+		 " AND a.ip = " . db_encode_str($ip) .
+		 ($exclude_host_id > 0 ? " AND a.host != $exclude_host_id" : "") .
+		 " LIMIT 1;",\@q) < 0);
   if (@q > 0 && $q[0][0] > 0) {
     return ('hosts', $q[0][0]);
   }
@@ -403,12 +424,14 @@ sub ip_in_use_with_pending($$$;$) {
   # Check in pending dns_change_requests (approved ones are already
   # applied, so their addresses are in a_entries).
   undef @q;
-  db_query("SELECT id, change_data FROM dns_change_requests " .
-	   "WHERE status = 'P' AND zone_id IN " .
-	   "(SELECT id FROM zones WHERE server=$serverid)" .
-	   ($exclude_request_id > 0 ? " AND id != $exclude_request_id" : "") .
-	   ($exclude_host_id > 0 ?
-	    " AND (host_id IS NULL OR host_id != $exclude_host_id)" : ""),\@q);
+  return ('error', -3)
+    if (db_query("SELECT id, change_data FROM dns_change_requests " .
+		 "WHERE status = 'P' AND zone_id IN " .
+		 "(SELECT id FROM zones WHERE server=$serverid)" .
+		 ($exclude_request_id > 0 ? " AND id != $exclude_request_id" : "") .
+		 ($exclude_host_id > 0 ?
+		  " AND (host_id IS NULL OR host_id != $exclude_host_id)" : ""),
+		 \@q) < 0);
 
   # change_data is a Data::Dumper dump; match the address as a whole
   # quoted value, so 192.0.2.1 does not match 192.0.2.10.
@@ -427,7 +450,8 @@ sub ip_in_use_with_pending($$$;$) {
 
 # domain_in_use_with_pending($zoneid, $domain, $exclude_request_id) -> ($conflict_source, $conflict_id)
 # Check if domain is in use in hosts OR in pending/approved dns_change_requests
-# Returns: (undef, undef) if free, ('hosts', host_id) if in hosts, ('pending', req_id) if in pending request
+# Returns: (undef, undef) if free, ('hosts', host_id) if in hosts, ('pending', req_id) if in pending request,
+# ('error', -3) if a database query failed, (-1, -1) for an invalid zone id
 sub domain_in_use_with_pending($$$) {
   my($zoneid,$domain,$exclude_request_id)=@_;
   my(@q);
@@ -435,8 +459,10 @@ sub domain_in_use_with_pending($$$) {
   return (-1, -1) unless ($zoneid > 0);
 
   # Check in hosts table
-  db_query("SELECT h.id FROM hosts h ".
-	   "WHERE h.zone=$zoneid AND domain=" . db_encode_str($domain) . " LIMIT 1;",\@q);
+  return ('error', -3)
+    if (db_query("SELECT h.id FROM hosts h ".
+		 "WHERE h.zone=$zoneid AND domain=" . db_encode_str($domain) .
+		 " LIMIT 1;",\@q) < 0);
   if (@q > 0 && $q[0][0] > 0) {
     return ('hosts', $q[0][0]);
   }
@@ -444,9 +470,10 @@ sub domain_in_use_with_pending($$$) {
   # Check in pending/approved dns_change_requests
   undef @q;
   my $exclude_clause = ($exclude_request_id > 0) ? " AND id != $exclude_request_id" : "";
-  db_query("SELECT id, change_data FROM dns_change_requests " .
-	   "WHERE status IN ('P','A') AND zone_id = $zoneid " .
-	   $exclude_clause,\@q);
+  return ('error', -3)
+    if (db_query("SELECT id, change_data FROM dns_change_requests " .
+		 "WHERE status IN ('P','A') AND zone_id = $zoneid " .
+		 $exclude_clause,\@q) < 0);
   
   # Parse change_data for domain match
   for my $i (0..$#q) {
@@ -2381,6 +2408,8 @@ sub add_zone($) {
   return $id;
 }
 
+# copy_zone($id, $serverid, $newname, $verbose) -> id of the new zone, or a
+# negative error code; -25 to -29: reading the records to copy failed.
 sub copy_zone($$$$) {
   my($id,$serverid,$newname,$verbose)=@_;
   my($newid,%z,$res,@q,@ids,@hids,$i,$j,%h,@t,$fields,$fields2,%aids);
@@ -2443,7 +2472,9 @@ sub copy_zone($$$$) {
   # mx_templates
   print "<BR>Copying MX templates..." if ($verbose);
   undef @q;
-  db_query("SELECT id FROM mx_templates WHERE zone=$id;",\@ids);
+  if (db_query("SELECT id FROM mx_templates WHERE zone=$id;",\@ids) < 0) {
+    db_rollback(); return -25;
+  }
   for $i (0..$#ids) {
     undef %h;
     if (get_mx_template($ids[$i][0],\%h) < 0) { db_rollback(); return -8; }
@@ -2474,8 +2505,12 @@ sub copy_zone($$$$) {
 	       "WHERE zone=$id;");
   if ($res < 0) { db_rollback(); return -11; }
 
-  db_query("SELECT a.id,b.id,a.domain FROM hosts a, hosts b " .
-	   "WHERE a.zone=$id AND b.zone=$newid AND a.domain=b.domain;",\@hids);
+  # old host id -> new host id; without it no record would be copied
+  if (db_query("SELECT a.id,b.id,a.domain FROM hosts a, hosts b " .
+	       "WHERE a.zone=$id AND b.zone=$newid AND a.domain=b.domain;",
+	       \@hids) < 0) {
+    db_rollback(); return -26;
+  }
   for $i (0..$#hids) { $hidh{$hids[$i][0]}=$hids[$i][1]; }
 
   # a_entries
@@ -2560,7 +2595,10 @@ sub copy_zone($$$$) {
   # update alias pointers
   print "<BR>Updating ALIAS pointers..." if ($verbose);
   undef @q;
-  db_query("SELECT alias FROM hosts WHERE zone=$newid AND alias > 0;",\@q);
+  if (db_query("SELECT alias FROM hosts WHERE zone=$newid AND alias > 0;",
+	       \@q) < 0) {
+    db_rollback(); return -27;
+  }
   print " " .@q." alias records to update..." if ($verbose);
   for $i (0..$#q) { $aids{$q[$i][0]}=1; }
   for $i (0..$#hids) {
@@ -2573,8 +2611,10 @@ sub copy_zone($$$$) {
   # update ether_alias pointers
   print "<BR>Updating ETHERALIAS pointers..." if ($verbose);
   undef @q;
-  db_query("SELECT ether_alias FROM hosts " .
-	   "WHERE zone=$newid AND ether_alias > 0;",\@q);
+  if (db_query("SELECT ether_alias FROM hosts " .
+	       "WHERE zone=$newid AND ether_alias > 0;",\@q) < 0) {
+    db_rollback(); return -28;
+  }
   print " " .@q." ether_alias records to update..." if ($verbose);
   for $i (0..$#q) { $eaids{$q[$i][0]}=1; }
   for $i (0..$#hids) {
@@ -2587,8 +2627,10 @@ sub copy_zone($$$$) {
   # copy AREC entries
   print "<BR>Copying AREC entries..." if ($verbose);
   undef @q;
-  db_query("SELECT a.host,a.arec FROM arec_entries a, hosts h " .
-	   "WHERE h.zone=$id AND h.id=a.host",\@q);
+  if (db_query("SELECT a.host,a.arec FROM arec_entries a, hosts h " .
+	       "WHERE h.zone=$id AND h.id=a.host",\@q) < 0) {
+    db_rollback(); return -29;
+  }
   for $i (0..$#q) {
     #print "$i: $q[$i][0] --> $hidh{$q[$i][0]}, $q[$i][1] --> $hidh{$q[$i][1]}<br>";
     unless ($hidh{$q[$i][0]} && $hidh{$q[$i][1]}) {
@@ -4395,6 +4437,8 @@ sub get_free_ip_by_net($$$$$) {
 
 # Each error message MUST be prepended by  "S:" (subnet level error)
 # or "H:" (host level error). This is needed in addipv6.
+# A failed database query returns 'S:Database error': without the query
+# result an address in use could look free.
 
 # Use default policy if old ip and ip policy are incompatible.
 # Also if parameters don't support given ip policy. 15.03.2017 TVu
@@ -4409,7 +4453,7 @@ sub get_free_ip_by_net($$$$$) {
 	my ($beg, $end);
 	$sql = "SELECT range_start, range_end FROM nets " .
 	    "WHERE server = $serverid AND net = '$cidr';";
-	db_query($sql, \@res);
+	return 'S:Database error' if (db_query($sql, \@res) < 0);
 	return 'S:No auto address range for this net'
 	    unless (is_cidr($res[0][0]) && is_cidr($res[0][1]));
 	return 'S:Net has invalid auto address range'
@@ -4418,7 +4462,10 @@ sub get_free_ip_by_net($$$$$) {
 	$beg = $res[0][0];
 	$end = $res[0][1];
 # Beginning of range must be handled separately.
-	return $beg if (!ip_in_use($serverid, $beg));
+	my $in_use = ip_in_use($serverid, $beg);
+	return ($in_use == -3 ? 'S:Database error' : 'S:Invalid server or address')
+	    if ($in_use < 0);
+	return $beg if (!$in_use);
 # Find all used addresses in given range, drop all cases where the next address
 # is also in use, and return the smallest of remaining addresses plus one.
 	$sql = "select a.ip + 1 from a_entries a, hosts h, zones z " .
@@ -4429,7 +4476,7 @@ sub get_free_ip_by_net($$$$$) {
 	    "and a.ip >= '$beg' and a.ip <= '$end') " .
 	    "order by a.ip asc limit 1;";
 	undef @res;
-	db_query($sql, \@res);
+	return 'S:Database error' if (db_query($sql, \@res) < 0);
 	return 'S:No free addresses left in this net' if (!@res);
 	return $res[0][0];
 # 10 = Highest free.
@@ -4437,7 +4484,7 @@ sub get_free_ip_by_net($$$$$) {
 	my ($beg, $end);
 	$sql = "SELECT range_start, range_end FROM nets " .
 	    "WHERE server = $serverid AND net = '$cidr';";
-	db_query($sql, \@res);
+	return 'S:Database error' if (db_query($sql, \@res) < 0);
 	return 'S:No auto address range for this net'
 	    unless (is_cidr($res[0][0]) && is_cidr($res[0][1]));
 	return 'S:Net has invalid auto address range'
@@ -4445,7 +4492,10 @@ sub get_free_ip_by_net($$$$$) {
 	    if (normalize_ip6($res[0][0]) ge normalize_ip6($res[0][1]));
 	$beg = $res[0][0];
 	$end = $res[0][1];
-	return $end if (!ip_in_use($serverid, $end));
+	my $in_use = ip_in_use($serverid, $end);
+	return ($in_use == -3 ? 'S:Database error' : 'S:Invalid server or address')
+	    if ($in_use < 0);
+	return $end if (!$in_use);
 # See "Lowest free" above for details.
 	$sql = "select a.ip - 1 from a_entries a, hosts h, zones z " .
 	    "where z.server = $serverid and h.zone = z.id and a.host = h.id " .
@@ -4455,7 +4505,7 @@ sub get_free_ip_by_net($$$$$) {
 	    "and a.ip >= '$beg' and a.ip <= '$end') " .
 	    "order by a.ip desc limit 1;";
 	undef @res;
-	db_query($sql, \@res);
+	return 'S:Database error' if (db_query($sql, \@res) < 0);
 	return 'S:No free addresses left in this net' if (!@res);
 	return $res[0][0];
 # 20 = MAC based.
@@ -4464,7 +4514,7 @@ sub get_free_ip_by_net($$$$$) {
 	    ($tmp1 = $mac) =~ s/(.{4})/:$1/g;
 	    $tmp1 = ipv6compress(substr(ipv6decompress($cidr), 0, 24) . $tmp1);
 	    $sql = "select ip from a_entries a where ip = '$tmp1';";
-	    db_query($sql, \@res);
+	    return 'S:Database error' if (db_query($sql, \@res) < 0);
 	    return $res[0][0] ? 'H:MAC based IPv6 already in use' : $tmp1;
 	} else {
 	    return $mask > 80 ?
@@ -4476,7 +4526,7 @@ sub get_free_ip_by_net($$$$$) {
 	if ($mask <= 96 && cidr4ok($old_ip) && is_ip($old_ip) && $old_ip =~ /\./) {
 	    $tmp1 = ipv64unmix(ipv6compress(substr(ipv6decompress($cidr), 0, 30) . $old_ip));
 	    $sql = "select ip from a_entries a where ip = '$tmp1';";
-	    db_query($sql, \@res);
+	    return 'S:Database error' if (db_query($sql, \@res) < 0);
 	    return $res[0][0] ? 'H:IPv4 based IPv6 already in use' : $tmp1;
 	} else {
 	    return $mask > 96 ?
