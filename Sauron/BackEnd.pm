@@ -611,7 +611,7 @@ sub get_field($$$$$) {
 
 sub update_array_field($$$$$$) {
   my($table,$count,$fields,$keyname,$rec,$vals) = @_;
-  my($list,$i,$j,$m,$str,$id,$flag,@f);
+  my($list,$i,$j,$m,$str,$id,$flag,@f,$r);
 
   return -128 unless ($table);
   return -1 unless (ref($rec) eq 'HASH');
@@ -620,14 +620,28 @@ sub update_array_field($$$$$$) {
   return 0 unless (\$list);
 
   @f=split(",",$fields);
+  # The columns after the $count-1 data columns tie a row to its record
+  # (e.g. type,ref or host), $vals holds their values. A row is updated or
+  # deleted only by a numeric id and only if it belongs to this record:
+  # the ids come from hidden form fields.
+  my @pf = @f[($count-1)..$#f];
+  my @pv = split(",", $vals // '');
+  return -3 unless (@pf > 0 && @pf == @pv);
+  my $owner = join('', map { " AND $pf[$_]=" . db_encode_str($pv[$_]) }
+		       (0..$#pf));
 
    for $i (1..$#{$list}) {
     $m=$$list[$i][$count];
     $id=$$list[$i][0];
+    return -4 if (($m == -1 || $m == 1) && ($id // '') !~ /^\d+$/);
     if ($m == -1) { # delete record
-      $str="DELETE FROM $table WHERE id=$id";
+      $str="DELETE FROM $table WHERE id=$id$owner";
       #print "<BR>DEBUG: delete record $id $str";
-      return -5 if (db_exec($str) < 0);
+      # (RETURNING: the legacy Pg backend's db_exec() counts returned
+      # rows only) no row: not a row of this record, nothing is saved
+      $r = db_exec("$str RETURNING id");
+      return -5 if ($r < 0);
+      return -8 if ($r == 0);
     }
     elsif ($m == 1) { # update record
       $flag=0;
@@ -637,9 +651,11 @@ sub update_array_field($$$$$$) {
 	$str.="$f[$j-1]=". db_encode_str($$list[$i][$j]);
 	$flag=1 if (!$flag);
       }
-      $str.=" WHERE id=$id";
+      $str.=" WHERE id=$id$owner";
       #print "<BR>DEBUG: update record $id $str";
-      return -6 if (db_exec($str) < 0);
+      $r = db_exec("$str RETURNING id");
+      return -6 if ($r < 0);
+      return -8 if ($r == 0);
     }
     elsif ($m == 2) { # add record
       $flag=0;
@@ -2501,7 +2517,8 @@ sub copy_zone($$$$) {
   $timenow = time;
 
   $res=db_exec("INSERT INTO hosts (zone,$fields,$fields2) " .
-	  "SELECT $newid,$fields,$timenow,'$muser',NULL,'$muser' FROM hosts " .
+	  "SELECT $newid,$fields,$timenow," . db_encode_str($muser) .
+	  ",NULL," . db_encode_str($muser) . " FROM hosts " .
 	       "WHERE zone=$id;");
   if ($res < 0) { db_rollback(); return -11; }
 
@@ -3923,7 +3940,10 @@ sub delete_user($$$$$$) {
 		   "name, password, expiration, mdate, muser) = " .
 		   "(default, default, default, default, default, " .
 		   "null, null, null, null, " .
-		   "'Removed User', 'LOCKED:REMOVED', $expiration, $now, '$user') " .
+		   "'Removed User', 'LOCKED:REMOVED', " .
+		   (($expiration // '') =~ /^\d+$/ ? $expiration : 'NULL') . ", " .
+		   (($now // '') =~ /^\d+$/ ? $now : time()) . ", " .
+		   db_encode_str($user) . ") " .
 		   "where id = $id;");
       if ($res < 0) { db_rollback(); return -4; }
   }
@@ -3942,7 +3962,8 @@ sub get_user_group_id($) {
   my($group)=@_;
   my(@q);
 
-  db_query("SELECT id FROM user_groups WHERE name='$group'",\@q);
+  db_query("SELECT id FROM user_groups WHERE name=" .
+	   db_encode_str($group),\@q);
   return ($q[0][0] > 0 ? $q[0][0] : -1);
 }
 
@@ -4424,6 +4445,7 @@ sub get_net_ip_policy($$) {
     my ($sql, @res);
 
     $cidr =~ s=^(.*)/.*$=$1=;
+    return 0 unless (($serverid // '') =~ /^\d+$/ && is_ip($cidr));
     $sql = "select ip_policy from nets where server = $serverid and " .
 	"'$cidr' <<= net order by net desc;";
     db_query($sql, \@res);
@@ -4439,6 +4461,10 @@ sub get_free_ip_by_net($$$$$) {
 # or "H:" (host level error). This is needed in addipv6.
 # A failed database query returns 'S:Database error': without the query
 # result an address in use could look free.
+
+    # both end up in the queries below
+    return 'S:Invalid server or address'
+      unless (($serverid // '') =~ /^\d+$/ && $serverid > 0 && is_cidr($cidr));
 
 # Use default policy if old ip and ip policy are incompatible.
 # Also if parameters don't support given ip policy. 15.03.2017 TVu
@@ -4601,7 +4627,8 @@ sub get_vmps_by_name($$) {
   my($serverid,$name)=@_;
   my(@q);
   return -1 unless ($serverid > 0);
-  db_query("SELECT id FROM vmps WHERE server=$serverid AND name='$name'",\@q);
+  db_query("SELECT id FROM vmps WHERE server=$serverid AND name=" .
+	   db_encode_str($name),\@q);
   return -2 unless (@q > 0);
   return ($q[0][0]);
 }
@@ -5345,7 +5372,11 @@ sub get_history_server($$)
 sub save_state($$) {
   my($id,$state)=@_;
   my(@q,$res,$s_auth,$s_addr,$other,$s_mode,$s_superuser);
+  # numbers go into the SQL as they are, text quoted
+  my $num = sub { my $v = $state->{$_[0]};
+		  return ($v && $v =~ /^-?\d+$/) ? $v : undef; };
 
+  return -1 unless (($id // '') =~ /^[0-9A-Fa-f]+$/);
   undef @q;
   db_query("SELECT uid,cookie FROM utmp WHERE cookie='$id';",\@q);
   unless (@q > 0) {
@@ -5357,22 +5388,26 @@ sub save_state($$) {
 
   $s_superuser = ($state->{'superuser'} eq 'yes' ? 'true' : 'false');
   $s_auth=($state->{'auth'} eq 'yes' ? 'true' : 'false');
-  $s_mode=($state->{'mode'} ? $state->{'mode'} : 0);
+  $s_mode=($num->('mode') // 0);
 
   $other='';
-  if ($state->{'addr'}) { $other.=", addr='".$state->{'addr'}."' ";  }
-  if ($state->{'uid'}) { $other.=", uid=".$state->{'uid'}." ";  }
-  if ($state->{'sid'}) { $other.=", sid=".$state->{'sid'}." ";  }
-  if ($state->{'serverid'}) {
-    $other.=", serverid=".$state->{'serverid'}." ";
-    $other.=", server='".$state->{'server'}."' ";
+  if ($state->{'addr'}) {
+    $other.=", addr=".db_encode_str($state->{'addr'})." ";
   }
-  if ($state->{'zoneid'}) {
-    $other.=", zoneid=".$state->{'zoneid'}." ";
-    $other.=", zone='".$state->{'zone'}."' ";
+  if (defined $num->('uid')) { $other.=", uid=".$num->('uid')." ";  }
+  if (defined $num->('sid')) { $other.=", sid=".$num->('sid')." ";  }
+  if (defined $num->('serverid')) {
+    $other.=", serverid=".$num->('serverid')." ";
+    $other.=", server=".db_encode_str($state->{'server'} // '')." ";
   }
-  if ($state->{'user'}) { $other.=", uname='".$state->{'user'}."' "; }
-  if ($state->{'login'}) { $other.=", login=".$state->{'login'}." "; }
+  if (defined $num->('zoneid')) {
+    $other.=", zoneid=".$num->('zoneid')." ";
+    $other.=", zone=".db_encode_str($state->{'zone'} // '')." ";
+  }
+  if ($state->{'user'}) {
+    $other.=", uname=".db_encode_str($state->{'user'})." ";
+  }
+  if (defined $num->('login')) { $other.=", login=".$num->('login')." "; }
   $other.=", searchopts=". db_encode_str($state->{'searchopts'}) . " ";
   $other.=", searchdomain=". db_encode_str($state->{'searchdomain'}) . " ";
   $other.=", searchpattern=". db_encode_str($state->{'searchpattern'}) . " ";
@@ -5394,6 +5429,7 @@ sub load_state($$) {
   undef %{$state};
   $state->{'auth'}='no';
   $state->{'cookie'}=$id;
+  return 0 unless (($id // '') =~ /^[0-9A-Fa-f]+$/);
 
 
   db_query("SELECT uid,addr,auth,mode,serverid,server,zoneid,zone," .
@@ -5438,7 +5474,7 @@ sub load_state($$) {
 sub remove_state($) {
   my($id) = @_;
 
-  return -1 unless ($id);
+  return -1 unless (($id // '') =~ /^[0-9A-Fa-f]+$/);
   return -2 if (db_exec("DELETE FROM utmp WHERE cookie='$id'") < 0);
   return 1;
 }

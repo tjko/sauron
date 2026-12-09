@@ -1944,7 +1944,8 @@ sub menu_handler {
 	    if ($host{ether_alias_info}) {
 	      undef @q;
 	      db_query("SELECT id FROM hosts WHERE zone=$zoneid " .
-		       " AND domain='$host{ether_alias_info}';",\@q);
+		       " AND domain=" . db_encode_str($host{ether_alias_info}),
+		       \@q);
 	      unless ($q[0][0] > 0) {
 		alert2("Cannot find host specified in 'Ethernet alias' field");
 		$update_ok=0;
@@ -2874,7 +2875,7 @@ sub menu_handler {
         if (db_lasterrormsg() =~ /ether_key/) {
     alert2("Duplicate MAC (Ethernet) address $data{ether}");
     db_query("SELECT id,domain FROM hosts " .
-       "WHERE ether='$data{ether}' AND zone=$zoneid",\@q);
+       "WHERE ether=" . db_encode_str($data{ether}) . " AND zone=$zoneid",\@q);
     if ($q[0][0] > 0) {
       print "Conflicting host: ",
   	            "<a href=\"$selfurl?menu=hosts&h_id=$q[0][0]\">$q[0][1]</a>";
@@ -2882,7 +2883,7 @@ sub menu_handler {
         } elsif(db_lasterrormsg() =~ /duid_key/) {
                 alert2("Duplicate DUID $data{duid}");
                 db_query("SELECT id,domain FROM hosts " .
-                         "WHERE duid='$data{duid}' AND zone=$zoneid",\@q);
+                         "WHERE duid=" . db_encode_str($data{duid}) . " AND zone=$zoneid",\@q);
                 if ($q[0][0] > 0) {
                   print "Conflicting host: ",
                     "<a href=\"$selfurl?menu=hosts&h_id=$q[0][0]\">$q[0][1]</a>";
@@ -2891,7 +2892,7 @@ sub menu_handler {
             elsif(db_lasterrormsg() =~ /duid_iaid_key/) {
                 alert2("Duplicate DUID+IAID $data{duid} - $data{'iaid'}");
                 db_query("SELECT id,domain FROM hosts " .
-                         "WHERE duid='$data{duid}' AND iaid='$data{'iaid'}' AND zone=$zoneid",\@q);
+                         "WHERE duid=" . db_encode_str($data{duid}) . " AND iaid=" . db_encode_str($data{'iaid'}) . " AND zone=$zoneid",\@q);
                 if ($q[0][0] > 0) {
                   print "Conflicting host: ",
                     "<a href=\"$selfurl?menu=hosts&h_id=$q[0][0]\">$q[0][1]</a>";
