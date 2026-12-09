@@ -262,7 +262,7 @@ sub menu_handler {
     db_query("select count(*) from (select h.id from hosts h where h.grp = $id union " .
 	     "select h.id from hosts h, group_entries ge where ge.grp = $id and ge.host = h.id) c;",\@q);
     print p,"$q[0][0] host records use this group.",
-	      start_form(-method=>'GET',-action=>$selfurl);
+	      start_form(-method=>'POST',-action=>$selfurl);
     if ($q[0][0] > 0) {
       get_group_list($serverid,\%lsth,\@lst,$perms->{alevel},undef);
       print p,"Change those host records to point to: ",

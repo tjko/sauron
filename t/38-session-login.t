@@ -16,8 +16,9 @@
 use strict;
 use warnings;
 use FindBin;
-use lib "$FindBin::Bin/..";
+use lib "$FindBin::Bin/..", "$FindBin::Bin/lib";
 use Test::More;
+use SauronCGIRun;
 
 # Ensure DB.pm symlink (mirrors t/10)
 my $db_link = "$FindBin::Bin/../Sauron/DB.pm";
@@ -39,7 +40,6 @@ require Sauron::BackEnd;
 
 db_connect2() or plan skip_all => 'Cannot connect to test database';
 
-my $cgi  = "$FindBin::Bin/../cgi/sauron.cgi";
 my $uid  = 960101;
 my $user = 'session-test';
 my $pwd  = 'session-test-pwd';
@@ -66,30 +66,16 @@ sub setup_ok {
     db_exec($sql) >= 0 or BAIL_OUT("setup failed: $sql: " . db_lasterrormsg());
 }
 
-# Run sauron.cgi as a GET request with the given session id; returns the
-# output and the session id of a Set-Cookie header (if any).
+# Run sauron.cgi with the given session cookie; returns the output and the
+# session cookie of a Set-Cookie header (if any). A login is sent as the
+# login form sends it: POST with the form token of the session.
 sub run_cgi {
     my ($sid, %param) = @_;
     my $path = delete $param{_path} // '';
-    my $qs = join('&', map { "$_=$param{$_}" } sort keys %param);
-    local $ENV{GATEWAY_INTERFACE} = 'CGI/1.1';
-    local $ENV{REQUEST_METHOD}    = 'GET';
-    local $ENV{QUERY_STRING}      = $qs;
-    local $ENV{PATH_INFO}         = $path;
-    local $ENV{HTTP_COOKIE}       = $sid ? "$sid" : '';
-    local $ENV{REMOTE_ADDR}       = '127.0.0.1';
-    local $ENV{SCRIPT_NAME}       = '/cgi-bin/sauron.cgi';
-    local $ENV{SERVER_NAME}       = 'localhost';
-    local $ENV{SERVER_PORT}       = '80';
-    # Load the script with 'do' (see t/23-context-bar.t)
-    open(my $fh, '-|', $^X, '-e',
-         'unshift @INC, shift; $0 = shift; do $0; die $@ if $@;',
-         "$FindBin::Bin/..", $cgi) or die "Cannot run $cgi: $!";
-    local $/;
-    my $out = <$fh>;
-    close($fh);
-    $out //= '';
-    my ($set) = $out =~ /^Set-Cookie:\s*(sauron-[^=;\s]+=[0-9A-Fa-f]+)/mi;
+    my $login = exists $param{login};
+    my $out = cgi_request(cookie => $sid, param => \%param, path => $path,
+                          ($login ? (method => 'POST', token => 1) : ()));
+    my $set = cookie_of($out);
     push @sessions, $set if ($set);
     return ($out, $set);
 }

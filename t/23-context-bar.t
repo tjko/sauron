@@ -15,8 +15,9 @@
 use strict;
 use warnings;
 use FindBin;
-use lib "$FindBin::Bin/..";
+use lib "$FindBin::Bin/..", "$FindBin::Bin/lib";
 use Test::More;
+use SauronCGIRun;
 
 # Ensure DB.pm symlink (mirrors t/10)
 my $db_link = "$FindBin::Bin/../Sauron/DB.pm";
@@ -36,8 +37,6 @@ use Sauron::DB;
 use Sauron::Util;
 
 db_connect2() or plan skip_all => 'Cannot connect to test database';
-
-my $cgi = "$FindBin::Bin/../cgi/sauron.cgi";
 
 my $srvid1  = 960001;
 my $srvid2  = 960002;
@@ -73,30 +72,16 @@ sub setup_ok {
 
 my $cookie = '';
 
-# Run sauron.cgi as a GET request with the session cookie; returns the output.
+# Run sauron.cgi with the session cookie; returns the output. A login is
+# sent as the login form sends it: POST with the form token of the session.
 sub run_cgi {
     my (%param) = @_;
-    my $qs = join('&', map { "$_=$param{$_}" } sort keys %param);
-    local $ENV{GATEWAY_INTERFACE} = 'CGI/1.1';
-    local $ENV{REQUEST_METHOD}    = 'GET';
-    local $ENV{QUERY_STRING}      = $qs;
-    local $ENV{HTTP_COOKIE}       = $cookie;
-    local $ENV{REMOTE_ADDR}       = '127.0.0.1';
-    local $ENV{SCRIPT_NAME}       = '/cgi-bin/sauron.cgi';
-    local $ENV{SERVER_NAME}       = 'localhost';
-    local $ENV{SERVER_PORT}       = '80';
-    # Load the script with 'do': run directly, its shebang (-I/opt/sauron)
-    # would put an installed tree before the one under test in @INC.
-    open(my $fh, '-|', $^X, '-e',
-         'unshift @INC, shift; $0 = shift; do $0; die $@ if $@;',
-         "$FindBin::Bin/..", $cgi) or die "Cannot run $cgi: $!";
-    local $/;
-    my $out = <$fh>;
-    close($fh);
-    $out //= '';
+    my $login = exists $param{login};
+    my $out = cgi_request(cookie => $cookie, param => \%param,
+                          ($login ? (method => 'POST', token => 1) : ()));
     # the session id is replaced at login: follow the cookie sent
-    if ($out =~ /^Set-Cookie:\s*(sauron-[^=;\s]+=[0-9A-Fa-f]+)/mi) {
-        $cookie = $1;
+    if (my $c = cookie_of($out)) {
+        $cookie = $c;
         push @sessions, $cookie;
     }
     return $out;

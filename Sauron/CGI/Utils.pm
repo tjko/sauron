@@ -14,6 +14,7 @@ use Sauron::Util;
 use Sauron::Sauron;
 use Sauron::SetupIO;
 use HTML::Entities;
+use Digest::SHA ();
 use strict;
 use vars qw($VERSION @ISA @EXPORT);
 use Sys::Syslog qw(:DEFAULT setlogsock);
@@ -29,6 +30,12 @@ $VERSION = '$Id:$ ';
 	     make_cookie
 	     session_cookie
 	     login_forward_params
+	     csrf_set_session
+	     csrf_token
+	     csrf_link
+	     csrf_check
+	     navigation_request
+	     csrf_drop_form_params
 	     add_default_zones
 	     run_ping_sweep
 	     add_magic
@@ -202,18 +209,61 @@ sub check_perms {
 # so a link to a page in Sauron still leads there after logging in.
 # Only navigation parameters are forwarded: menu, sub, type, sort,
 # selected_zone, numeric record ids (id, *_id, session_sid, server_list),
-# user_id (a username, see the Users plugin) and the read-only search and
+# user_id (a username, see the Users plugin), lang (lab plugin), the zone
+# list filter, the "Go to" buttons (foobar, list) and the read-only search and
 # paging parameters of the browse and history pages. selected_zone and
 # server_list switch the selected zone/server, as a link in the web UI does;
 # they do not change data. Anything else in the request (form fields,
 # *_confirm buttons...) is dropped, so a crafted login link cannot fill in
 # and submit a form with the session of the user who logs in. The few sub=
 # values that change data or run a command on a plain GET (AddDefaults,
-# save, clear, Disable, Ping Sweep) are dropped too.
-# This is not a CSRF protection: a crafted link to a page in Sauron still
-# works for a user who is already logged in.
+# save, clear, Disable, Ping Sweep) are dropped too. (A search,
+# bh_submit, is kept: it only saves the search in the session.)
+# The same list decides which requests need the form token (csrf_check()):
+# a request with anything else is a form submission.
 my %login_no_forward_sub = map { $_ => 1 }
   ('AddDefaults', 'save', 'clear', 'Disable', 'Ping Sweep');
+
+# _navigation_param($arg,$val) -> 1 if the parameter is a navigation
+# parameter (see above), 0 if not
+sub _navigation_param($$) {
+  my($arg,$val) = @_;
+
+  return 0 unless (defined $val);
+  if ($arg =~ /\A(menu|sub|type|sort)\z/) {
+    return 0 unless ($val =~ /\A[A-Za-z0-9_ ]{1,40}\z/);
+    return 0 if ($arg eq 'sub' && $login_no_forward_sub{$val});
+  }
+  elsif ($arg =~ /\A(bh_[a-z_]+|lastsearch|history_[a-z]+)\z/) {
+    return 0 if ($arg =~ /_(confirm|cancel)\z/);
+    return 0 unless ($val =~ /\A[^\x00-\x1f\x7f]{0,255}\z/);
+  }
+  elsif ($arg eq 'selected_zone') {
+    # '/' for RFC 2317 classless reverse zones (0/25.1.168.192.in-addr.arpa)
+    return 0 unless ($val =~ /\A[A-Za-z0-9_.\/\-]{1,255}\z/);
+  }
+  elsif ($arg =~ /\A(select_filter|filter|foobar|list)\z/) {
+    # zone list filter (Zones), "Go to"/"Show" buttons of GET forms whose
+    # other fields are navigation (foobar), net list selection (list)
+    return 0 unless ($val =~ /\A[^\x00-\x1f\x7f]{0,255}\z/);
+  }
+  elsif ($arg eq 'lang') {
+    # language of the lab plugin page
+    return 0 unless ($val =~ /\A[a-z]{2}\z/);
+  }
+  elsif ($arg eq 'user_id') {
+    # a username (Login: show_user_info), as adduser allows them; the
+    # login form refuses names over 255 characters
+    return 0 unless ($val =~ /\A[A-Za-z0-9\-.\@]{1,255}\z/);
+  }
+  elsif ($arg =~ /\A(([a-z]+_)*id|session_sid|server_list)\z/) {
+    return 0 unless ($val =~ /\A\d{1,10}\z/);
+  }
+  else {
+    return 0;
+  }
+  return 1;
+}
 
 sub login_forward_params() {
   my($arg,$val,$out);
@@ -221,33 +271,105 @@ sub login_forward_params() {
   $out='';
   foreach $arg (multi_param()) {
     $val = scalar(param($arg));
-    next unless (defined $val);
-    if ($arg =~ /\A(menu|sub|type|sort)\z/) {
-      next unless ($val =~ /\A[A-Za-z0-9_ ]{1,40}\z/);
-      next if ($arg eq 'sub' && $login_no_forward_sub{$val});
-    }
-    elsif ($arg =~ /\A(bh_[a-z_]+|lastsearch|history_[a-z]+)\z/) {
-      next if ($arg =~ /_(confirm|cancel)\z/);
-      next unless ($val =~ /\A[^\x00-\x1f\x7f]{0,255}\z/);
-    }
-    elsif ($arg eq 'selected_zone') {
-      # '/' for RFC 2317 classless reverse zones (0/25.1.168.192.in-addr.arpa)
-      next unless ($val =~ /\A[A-Za-z0-9_.\/\-]{1,255}\z/);
-    }
-    elsif ($arg eq 'user_id') {
-      # a username (Login: show_user_info), as adduser allows them; the
-      # login form refuses names over 255 characters
-      next unless ($val =~ /\A[A-Za-z0-9\-.\@]{1,255}\z/);
-    }
-    elsif ($arg =~ /\A(([a-z]+_)*id|session_sid|server_list)\z/) {
-      next unless ($val =~ /\A\d{1,10}\z/);
-    }
-    else {
-      next;
-    }
+    next unless (_navigation_param($arg,$val));
     $out .= hidden(-name=>$arg,-value=>$val,-override=>1);
   }
   return $out;
+}
+
+# CSRF protection (svamberg/sauron#40)
+#
+# A request that carries anything but navigation parameters (a submitted
+# form, a *_confirm button, a sub= value that acts at once) must carry
+# the form token of the session: csrf_token, a hash of the session id. A
+# page of another site can neither read the session cookie (HttpOnly) nor
+# the token, so it cannot make the browser submit a Sauron form.
+# Not covered: /logout and /login (path, no parameters) and switching the
+# selected server/zone (selected_zone, server_list) are navigation and
+# can be triggered by a link of another site; a GET form puts the token
+# in the URL (the page sets Referrer-Policy: same-origin).
+# Every form gets the token as a hidden field: end_form() of CGI.pm asks
+# the CGI object for its extra hidden fields (get_fields()), which is
+# extended here once.
+my $csrf_token;
+my $csrf_installed;
+
+# csrf_set_session($session_id) -> token
+# Sets the token of the session (undef: no token) for csrf_check() and
+# for the forms printed from now on.
+sub csrf_set_session($) {
+  my($sid) = @_;
+
+  $csrf_token = ($sid ? Digest::SHA::sha256_hex("sauron-csrf:$sid") : undef);
+  unless ($csrf_installed++) {
+    my $get_fields = \&CGI::get_fields;
+    no warnings 'redefine';
+    *CGI::get_fields = sub {
+      my $self = shift;
+      my @fields = $get_fields->($self, @_);
+      push @fields, $self->CGI::hidden(-name=>'csrf_token',
+				       -default=>$csrf_token, -override=>1)
+	if (defined $csrf_token);
+      return @fields;
+    };
+  }
+  return $csrf_token;
+}
+
+# csrf_token() -> token of the current session, undef if there is none
+sub csrf_token() {
+  return $csrf_token;
+}
+
+# csrf_link($query) -> $query, with the form token added when it has more
+# than navigation parameters (a link to sub=save and the like)
+sub csrf_link($) {
+  my($query) = @_;
+
+  foreach my $pair (split(/&/, $query // '')) {
+    next unless (length($pair));
+    my($k,$v) = map { CGI::unescape($_) } split(/=/, $pair, 2);
+    unless (_navigation_param($k, $v // '')) {
+      return $query . (defined $csrf_token ? "&csrf_token=$csrf_token" : '');
+    }
+  }
+  return $query;
+}
+
+# navigation_request() -> 1 if the request has only navigation
+# parameters (and the token), 0 if not
+sub navigation_request() {
+  foreach my $arg (multi_param()) {
+    next if ($arg eq 'csrf_token');
+    my @vals = multi_param($arg);
+    return 0 if (@vals != 1);
+    return 0 unless (_navigation_param($arg,$vals[0]));
+  }
+  return 1;
+}
+
+# csrf_drop_form_params()
+# Removes every parameter but the navigation ones from the request, so a
+# refused request is served as the page it navigates to.
+sub csrf_drop_form_params() {
+  foreach my $arg (multi_param()) {
+    my @vals = multi_param($arg);
+    Delete($arg) unless (@vals == 1 && _navigation_param($arg,$vals[0]));
+  }
+}
+
+# csrf_check() -> 1 if the request may be served as it is: it has only
+# navigation parameters or the right token; 0 if not
+sub csrf_check() {
+  return 1 if (navigation_request());
+  my $t = param('csrf_token');
+  return 0 unless (defined $csrf_token && defined $t && !ref($t));
+  # a token is 64 hex digits; anything else (also wide characters from
+  # decoded UTF-8 input, which sha256_hex() dies on) is refused here
+  return 0 unless ($t =~ /\A[0-9a-f]{64}\z/);
+  # compare hashes: the time taken does not tell how much of $t is right
+  return (Digest::SHA::sha256_hex($t) eq Digest::SHA::sha256_hex($csrf_token)
+	  ? 1 : 0);
 }
 
 # session_cookie($path,$value,$expires)
