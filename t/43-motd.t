@@ -204,6 +204,8 @@ ok($id_added && news_exp($id_added) > time() + 86400,
 my ($c2) = login($user2);
 $out = req(cookie => $c2, param => { menu => 'login', sub => 'motd' });
 unlike($out, qr/name="motdhide_hide"/, 'plain user gets no Hide button');
+like($out, qr/\Q$tag-added\E/, 'plain user sees an active message');
+unlike($out, qr/\Q$tag-edited\E/, '... but not a hidden one');
 $out = req(cookie => $c2, method => 'POST', token => 1,
            param => { menu => 'login', sub => 'motdhide',
                       motdhide_id => $id_expired, motdhide_hide => 'Hide' });

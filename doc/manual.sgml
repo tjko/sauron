@@ -2150,8 +2150,8 @@ ID     Type     Ref.                      Mode
         <guimenuitem>News (motd)</> command displays all
         system news (or message of day) messages. When users login
         they will see latest three active news messages automatically.
-        A message with an expiration date in the past is hidden.
-        Superusers can hide a message (it expires now), show it again
+        A message with an expiration date in the past is hidden
+        (only superusers see it in the list). Superusers can hide a message (it expires now), show it again
         (the expiration date is cleared), edit or delete it.
       </para>
       </section>

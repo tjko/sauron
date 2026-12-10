@@ -398,8 +398,8 @@ sub _motd_back_link($) {
 
 # _motd_list($serverid,$selfurl)
 # The News page: all messages of the server (newest first, the latest
-# 25 unless type=all), hidden ones (expired) marked; a superuser gets
-# Edit/Hide/Show/Delete buttons.
+# 25 unless type=all). A superuser sees also hidden (expired) messages,
+# marked, and gets Edit/Hide/Show/Delete buttons.
 sub _motd_list($$) {
   my($serverid,$selfurl) = @_;
   my(@list,$i);
@@ -409,8 +409,11 @@ sub _motd_list($$) {
 
   print h2("News & motd (message of the day) messages:");
   print p('Users see the latest three active messages when they log in. ' .
-	  'A message with an expiration date in the past is hidden.');
-  if (get_news_list($serverid, ($all ? -1 : 26), \@list, 1) < 0) {
+	  'A message with an expiration date in the past is hidden; ' .
+	  'only superusers see hidden messages here.') if ($su);
+  # hidden messages are listed for superusers only: hiding a message
+  # (posted by mistake...) hides it from everybody else
+  if (get_news_list($serverid, ($all ? -1 : 26), \@list, $su) < 0) {
     alert1("Cannot get news messages: " . db_lasterrormsg());
     return;
   }
