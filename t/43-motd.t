@@ -162,6 +162,21 @@ db_query("SELECT info, expiration FROM news WHERE id=$id_expired", \@q);
 is($q[0][0], "$tag-edited", '... message changed');
 ok($q[0][1] > 0 && $q[0][1] < $now, '... expiration date set');
 
+# Edit the text only: the expiration keeps its time of day (the form shows
+# only the date, which would be turned into midnight)
+my $id_future = news_id("$tag-future");
+my $exp_future = news_exp($id_future);
+my ($fd, $fm, $fy) = (localtime($exp_future))[3,4,5];
+$out = req(cookie => $c, method => 'POST', token => 1,
+           param => { menu => 'login', sub => 'motdedit',
+                      motdedit_id => $id_future, motdedit_re_edit => 1,
+                      motdedit_server => -1,
+                      motdedit_info => "$tag-future-edited",
+                      motdedit_expiration => $fd . '-' . ($fm+1) . '-' . ($fy+1900),
+                      motdedit_submit => 'Apply' });
+like($out, qr/News record successfully updated/, 'Edit the text only');
+is(news_exp($id_future), $exp_future, '... expiration time unchanged');
+
 # Delete
 $out = req(cookie => $c, param => { menu => 'login', sub => 'motddel',
                                     news_id => $id_active });

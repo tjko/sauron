@@ -374,8 +374,20 @@ sub _motd_get {
 }
 
 # _motd_update(\%rec) -> result of update_news()
+# The form shows the expiration date as D-M-YYYY only and turns it back
+# into midnight; an unchanged date keeps the stored time of day, so that
+# editing the text does not hide the message earlier.
 sub _motd_update($) {
   my($rec) = @_;
+  my %old;
+
+  if (get_news($rec->{id},\%old) == 0 && $old{expiration} > 0) {
+    my($d,$m,$y) = (localtime($old{expiration}))[3,4,5];
+    my $shown = $d . '-' . ($m+1) . '-' . ($y+1900);
+    my $given = scalar(param('motdedit_expiration')) // '';
+    $given =~ s/^\s+|\s+$//g;
+    $rec->{expiration} = $old{expiration} if ($given eq $shown);
+  }
   return update_news($rec);
 }
 
