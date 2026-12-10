@@ -5082,9 +5082,9 @@ sub get_news_list($$$;$) {
   $serverid=-1 unless (defined $serverid && $serverid =~ /^-?\d+$/);
   my @bind = ($serverid);
   my $sql = "SELECT cdate,cuser,server,info,id,expiration,mdate,muser " .
-            "FROM news WHERE (server=-1 OR server=\$1) ";
+            "FROM news WHERE (server=-1 OR server=?) ";
   unless ($all) {
-    $sql .= "AND (coalesce(expiration,0) <= 0 OR expiration > \$2) ";
+    $sql .= "AND (coalesce(expiration,0) <= 0 OR expiration > ?) ";
     push @bind, time();
   }
   $sql .= "ORDER BY cdate DESC, id DESC";
@@ -5099,7 +5099,7 @@ sub get_news($$) {
 
   return -1 unless (defined $id && $id =~ /^\d+$/ && $id > 0);
   db_query("SELECT id,server,info,expiration,cdate,cuser,mdate,muser " .
-	   "FROM news WHERE id=\$1",\@q,$id);
+	   "FROM news WHERE id=?",\@q,$id);
   return -1 unless (@q > 0);
   %{$rec} = ();
   @{$rec}{qw(id server info expiration cdate cuser mdate muser)} = @{$q[0]};
