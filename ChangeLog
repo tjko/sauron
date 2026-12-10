@@ -1,5 +1,11 @@
 0.9.0 (beta)
 
+	- Web UI: news (motd) messages can be hidden, shown again, edited
+	  and deleted (Login > News, superuser) and get an optional
+	  expiration date; an expired message is no longer shown at login.
+	  Uses the existing news.expiration column, no schema change
+	  [svamberg]
+
 	- Web UI login: the session id is 128 random bits and the session
 	  cookie is HttpOnly and SameSite=Lax (Secure with
 	  SAURON_SECURE_COOKIES). A link to a page in Sauron still leads

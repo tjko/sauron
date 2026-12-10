@@ -2149,7 +2149,10 @@ ID     Type     Ref.                      Mode
       <para> 
         <guimenuitem>News (motd)</> command displays all
         system news (or message of day) messages. When users login
-        they will see latest three news messages automatically.
+        they will see latest three active news messages automatically.
+        A message with an expiration date in the past is hidden.
+        Superusers can hide a message (it expires now), show it again
+        (the expiration date is cleared), edit or delete it.
       </para>
       </section>
 
@@ -2229,7 +2232,8 @@ ID     Type     Ref.                      Mode
       <para> 
         <guimenuitem>Add news msg</> command allows administrator
         to add news system news messages that are displayed when
-        to users when they log in.
+        to users when they log in. An optional expiration date hides
+        the message automatically from that date on.
       </para>
       </section>
 

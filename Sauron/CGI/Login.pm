@@ -67,7 +67,29 @@ my %new_motd_form=(
   {ftype=>3, tag=>'server', name=>'Message type', type=>'enum',
    enum=>\%new_motd_enum},
   {ftype=>1, tag=>'info', name=>'Message', type=>'textarea', rows=>5,
-   whitesp=>'AW', columns=>50 }
+   whitesp=>'AW', columns=>50 },
+  {ftype=>1, tag=>'expiration', name=>'Expiration date', len=>30,
+   type=>'expiration', empty=>1,
+   title=>'The message is hidden from this date on; empty: shown until hidden'}
+ ]
+);
+
+my %edit_motd_form=(
+ data=>[
+  {ftype=>0, name=>'News message'},
+  {ftype=>4, tag=>'id', name=>'Message ID'},
+  {ftype=>3, tag=>'server', name=>'Message type', type=>'enum',
+   enum=>\%new_motd_enum},
+  {ftype=>1, tag=>'info', name=>'Message', type=>'textarea', rows=>5,
+   whitesp=>'AW', columns=>50 },
+  {ftype=>1, tag=>'expiration', name=>'Expiration date', len=>30,
+   type=>'expiration', empty=>1,
+   title=>'The message is hidden from this date on; empty: shown until hidden'},
+  {ftype=>0, name=>'Record info'},
+  {ftype=>4, tag=>'cuser', name=>'Created by'},
+  {ftype=>4, tag=>'cdate_str', name=>'Created'},
+  {ftype=>4, tag=>'muser', name=>'Last modified by'},
+  {ftype=>4, tag=>'mdate_str', name=>'Last modified'}
  ]
 );
 
@@ -328,6 +350,103 @@ sub show_user_info($$)
 # -------------------------------------------------
 # LOGIN menu
 #
+# _motd_id($prefix) -> id of the news message: news_id of a link, or
+# <prefix>_id of a submitted form
+sub _motd_id($) {
+  my($prefix) = @_;
+  my $id = scalar param('news_id');
+  $id = scalar param($prefix . '_id') unless ($id && $id =~ /^\d+$/);
+  return (defined $id && $id =~ /^\d+$/ ? $id : '');
+}
+
+# _motd_get($serverid,$id,\%rec) -> 0 / -1
+# Like get_news(), but only a global message or one of the current server
+# (the ones the News page lists), with the dates formatted for the form.
+sub _motd_get {
+  my($serverid,$id,$rec) = @_;
+
+  return -1 if (get_news($id,$rec) < 0);
+  return -1 unless ($rec->{server} == -1 ||
+		    ($serverid > 0 && $rec->{server} == $serverid));
+  $rec->{cdate_str} = ($rec->{cdate} > 0 ? localtime($rec->{cdate}) : '');
+  $rec->{mdate_str} = ($rec->{mdate} > 0 ? localtime($rec->{mdate}) : '');
+  return 0;
+}
+
+# _motd_update(\%rec) -> result of update_news()
+sub _motd_update($) {
+  my($rec) = @_;
+  return update_news($rec);
+}
+
+sub _motd_back_link($) {
+  my($selfurl) = @_;
+  print p, a({-href=>"$selfurl?menu=login&sub=motd"}, 'Back to news messages');
+}
+
+# _motd_list($serverid,$selfurl)
+# The News page: all messages of the server (newest first, the latest
+# 25 unless type=all), hidden ones (expired) marked; a superuser gets
+# Edit/Hide/Show/Delete buttons.
+sub _motd_list($$) {
+  my($serverid,$selfurl) = @_;
+  my(@list,$i);
+  my $su = !check_perms('superuser','',1);
+  my $all = ((param('type') // '') eq 'all');
+  my $now = time();
+
+  print h2("News & motd (message of the day) messages:");
+  print p('Users see the latest three active messages when they log in. ' .
+	  'A message with an expiration date in the past is hidden.');
+  if (get_news_list($serverid, ($all ? -1 : 26), \@list, 1) < 0) {
+    alert1("Cannot get news messages: " . db_lasterrormsg());
+    return;
+  }
+  my $more = (!$all && @list > 25);
+  pop @list if ($more);
+
+  print '<table class="s-list">',
+        '<tr class="s-list__head">',
+        '<th style="width:60%">Message</th>',
+        th("Date"), th("Type"), th("By"), th("Expires"), th("Status");
+  print th("Action") if ($su);
+  print '</tr>';
+  for $i (0..$#list) {
+    my($cdate,$cuser,$server,$msg,$id,$exp) = @{$list[$i]};
+    my $hidden = ($exp && $exp > 0 && $exp <= $now);
+    my $date = localtime($cdate);
+    my $type = ($server < 0 ? 'Global' : 'Local');
+    my $expires = ($exp && $exp > 0 ? scalar(localtime($exp)) : '');
+    print '<tr class="s-list__row"',
+          ($hidden ? ' data-motd-state="hidden"' : ''), '>',
+          td($msg), td(encode_entities($date)), td($type),
+          td(encode_entities($cuser)), td(encode_entities($expires)),
+          td($hidden ? 'Hidden' : 'Active');
+    if ($su) {
+      print '<td class="s-motd__actions">',
+            start_form(-method=>'POST',-action=>$selfurl,
+		       -class=>'s-inline-form'),
+            hidden(-name=>'menu',-value=>'login',-override=>1),
+            hidden(-name=>'sub',-value=>'motdhide',-override=>1),
+            hidden(-name=>'motdhide_id',-value=>$id,-override=>1),
+            ($hidden ?
+	     submit(-name=>'motdhide_show',-value=>'Show') :
+	     submit(-name=>'motdhide_hide',-value=>'Hide')),
+            end_form,
+            ' ', a({-href=>"$selfurl?menu=login&sub=motdedit&news_id=$id"},
+		   'Edit'),
+            ' ', a({-href=>"$selfurl?menu=login&sub=motddel&news_id=$id"},
+		   'Delete'),
+            '</td>';
+    }
+    print '</tr>';
+  }
+  print "</table><br>";
+  print p(a({-href=>"$selfurl?menu=login&sub=motd&type=all"},
+	    'Show all messages')) if ($more);
+}
+
+
 sub menu_handler {
   my($state,$perms) = @_;
 
@@ -569,33 +688,59 @@ sub menu_handler {
     }
   }
   elsif ($sub eq 'motd') {
-    print h2("News & motd (message of the day) messages:");
-    get_news_list($serverid,10,\@list);
-    print '<table class="s-list">',
-          '<tr class="s-list__head">',
-          '<th style="width:70%">Message</th>',
-          th("Date"), th("Type"), th("By"), '</tr>';
-    for $i (0..$#list) {
-      my $date = localtime($list[$i][0]);
-      my $type = ($list[$i][2] < 0 ? 'Global' : 'Local');
-      my $msg  = $list[$i][3];
-      print '<tr class="s-list__row">', td($msg),
-            td($date), td($type), td($list[$i][1]), '</tr>';
-    }
-    print "</table><br>";
+    _motd_list($serverid,$selfurl);
   }
   elsif ($sub eq 'addmotd') {
     return if (check_perms('superuser',''));
 
-    $new_motd_enum{$serverid}='Local (this server only)';
+    $new_motd_enum{$serverid}='Local (this server only)' if ($serverid > 0);
     $data{server}=-1 unless (param('motdadd_server'));
     $res=add_magic('motdadd','News','news',\%new_motd_form,
 		   \&add_news,\%data);
-    if ($res > 0) {
-      # print "<p>$data{info}";
-    }
-
+    _motd_back_link($selfurl) if ($res > 0);
     return;
+  }
+  elsif ($sub eq 'motdedit') {
+    return if (check_perms('superuser',''));
+
+    my $id = _motd_id('motdedit');
+    $new_motd_enum{$serverid}='Local (this server only)' if ($serverid > 0);
+    $res=edit_magic('motdedit','News','login',\%edit_motd_form,
+		    sub { _motd_get($serverid,@_) },\&_motd_update,$id);
+    _motd_back_link($selfurl) if ($res > 0 || $res == 2);
+    return;
+  }
+  elsif ($sub eq 'motddel') {
+    return if (check_perms('superuser',''));
+
+    my $id = _motd_id('motddel');
+    $new_motd_enum{$serverid}='Local (this server only)' if ($serverid > 0);
+    $res=delete_magic('motddel','News','login',\%edit_motd_form,
+		      sub { _motd_get($serverid,@_) },\&delete_news,$id);
+    _motd_back_link($selfurl) if ($res > 0 || $res == 2);
+    return;
+  }
+  elsif ($sub eq 'motdhide') {
+    return if (check_perms('superuser',''));
+
+    my $id = _motd_id('motdhide');
+    my $hide = ((param('motdhide_hide') // '') ne '');
+    my $show = ((param('motdhide_show') // '') ne '');
+    my %rec;
+    if (!$hide && !$show) {
+      # nothing to do (a refused form keeps only the navigation parameters)
+    }
+    elsif (_motd_get($serverid,$id,\%rec) < 0) {
+      alert1("Cannot find news message ($id).");
+    }
+    else {
+      if (set_news_expiration($id, $hide ? time() : 0) < 0) {
+	alert1("Cannot update news message: " . db_lasterrormsg());
+      } else {
+	success1($hide ? "News message hidden." : "News message shown again.");
+      }
+    }
+    _motd_list($serverid,$selfurl);
   }
   elsif ($sub eq 'theme') {
     _handle_theme($state, $perms, $selfurl);

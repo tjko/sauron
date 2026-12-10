@@ -160,6 +160,10 @@ $VERSION = '$Id:$ ';
 
 	     add_news
 	     get_news_list
+	     get_news
+	     update_news
+	     set_news_expiration
+	     delete_news
 
 	     get_who_list
 	     cgi_disabled
@@ -5064,15 +5068,80 @@ sub add_news($) {
   return add_record('news',$rec);
 }
 
-sub get_news_list($$$) {
-  my($serverid,$count,$list) = @_;
+# get_news_list($serverid,$count,\@list[,$all])
+#
+# Fills @list with news messages for the server ($serverid) and the global
+# ones (server -1), newest first, at most $count of them (all of them when
+# $count is negative, 5 when it is 0 or undef). Only active messages are
+# listed (no expiration date or one in the future) unless $all is true.
+# Row columns: cdate, cuser, server, info, id, expiration, mdate, muser.
+sub get_news_list($$$;$) {
+  my($serverid,$count,$list,$all) = @_;
+
+  $count=5 unless ($count && $count =~ /^-?\d+$/ && $count != 0);
+  $serverid=-1 unless (defined $serverid && $serverid =~ /^-?\d+$/);
+  my @bind = ($serverid);
+  my $sql = "SELECT cdate,cuser,server,info,id,expiration,mdate,muser " .
+            "FROM news WHERE (server=-1 OR server=\$1) ";
+  unless ($all) {
+    $sql .= "AND (coalesce(expiration,0) <= 0 OR expiration > \$2) ";
+    push @bind, time();
+  }
+  $sql .= "ORDER BY cdate DESC, id DESC";
+  $sql .= " LIMIT " . int($count) if ($count > 0);
+  return (db_query($sql,$list,@bind) < 0 ? -1 : 0);
+}
+
+# get_news($id,\%rec) -> 0 if found, -1 if not
+sub get_news($$) {
+  my($id,$rec) = @_;
   my(@q);
 
-  $count=5 unless ($count > 0);
-  db_query("SELECT cdate,cuser,server,info FROM news " .
-	   "WHERE (server=-1 OR server=$serverid) " .
-	   "ORDER BY -cdate LIMIT $count;",$list);
+  return -1 unless (defined $id && $id =~ /^\d+$/ && $id > 0);
+  db_query("SELECT id,server,info,expiration,cdate,cuser,mdate,muser " .
+	   "FROM news WHERE id=\$1",\@q,$id);
+  return -1 unless (@q > 0);
+  %{$rec} = ();
+  @{$rec}{qw(id server info expiration cdate cuser mdate muser)} = @{$q[0]};
+  $rec->{expiration}=0 unless ($rec->{expiration});
   return 0;
+}
+
+# update_news(\%rec) -> result of db_exec (<0 on error)
+# Updates the server, message and expiration date (0/empty: none).
+sub update_news($) {
+  my($rec) = @_;
+
+  return -130 unless ($rec->{id} =~ /^\d+$/ && $rec->{id} > 0);
+  return -131 unless ($rec->{server} =~ /^-?\d+$/);
+  my $exp = (($rec->{expiration} // '') =~ /^\d+$/ && $rec->{expiration} > 0
+	     ? int($rec->{expiration}) : 'NULL');
+  return db_exec("UPDATE news SET server=" . int($rec->{server}) .
+		 ",info=" . db_encode_str($rec->{info}) .
+		 ",expiration=$exp,mdate=" . time() .
+		 ",muser=" . db_encode_str($muser) .
+		 " WHERE id=" . int($rec->{id}));
+}
+
+# set_news_expiration($id,$time) -> result of db_exec (<0 on error)
+# Sets the expiration date of a message ($time 0: no expiration date):
+# expiring it now hides the message, clearing the date shows it again.
+sub set_news_expiration($$) {
+  my($id,$time) = @_;
+
+  return -130 unless (defined $id && $id =~ /^\d+$/ && $id > 0);
+  my $exp = (defined $time && $time =~ /^\d+$/ && $time > 0
+	     ? int($time) : 'NULL');
+  return db_exec("UPDATE news SET expiration=$exp,mdate=" . time() .
+		 ",muser=" . db_encode_str($muser) . " WHERE id=" . int($id));
+}
+
+# delete_news($id) -> result of db_exec (<0 on error)
+sub delete_news($) {
+  my($id) = @_;
+
+  return -130 unless (defined $id && $id =~ /^\d+$/ && $id > 0);
+  return db_exec("DELETE FROM news WHERE id=" . int($id));
 }
 
 
