@@ -383,10 +383,12 @@ sub _motd_update($) {
 
   if (get_news($rec->{id},\%old) == 0 && $old{expiration} > 0) {
     my($d,$m,$y) = (localtime($old{expiration}))[3,4,5];
-    my $shown = $d . '-' . ($m+1) . '-' . ($y+1900);
     my $given = scalar(param('motdedit_expiration')) // '';
-    $given =~ s/^\s+|\s+$//g;
-    $rec->{expiration} = $old{expiration} if ($given eq $shown);
+    # the same day in any accepted form (1-3-2027, 01.03.2027, 1/3/2027)
+    if ($given =~ /^\s*(\d{1,2})[\-\.\/](\d{1,2})[\-\.\/](\d{4})\s*$/ &&
+	$1 == $d && $2 == $m+1 && $3 == $y+1900) {
+      $rec->{expiration} = $old{expiration};
+    }
   }
   return update_news($rec);
 }

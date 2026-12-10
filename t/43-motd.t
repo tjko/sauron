@@ -172,7 +172,7 @@ $out = req(cookie => $c, method => 'POST', token => 1,
                       motdedit_id => $id_future, motdedit_re_edit => 1,
                       motdedit_server => -1,
                       motdedit_info => "$tag-future-edited",
-                      motdedit_expiration => $fd . '-' . ($fm+1) . '-' . ($fy+1900),
+                      motdedit_expiration => sprintf('%02d.%02d.%04d', $fd, $fm+1, $fy+1900),
                       motdedit_submit => 'Apply' });
 like($out, qr/News record successfully updated/, 'Edit the text only');
 is(news_exp($id_future), $exp_future, '... expiration time unchanged');

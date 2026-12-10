@@ -5087,7 +5087,7 @@ sub get_news_list($$$;$) {
     $sql .= "AND (coalesce(expiration,0) <= 0 OR expiration > ?) ";
     push @bind, time();
   }
-  $sql .= "ORDER BY cdate DESC, id DESC";
+  $sql .= "ORDER BY cdate DESC NULLS LAST, id DESC";
   $sql .= " LIMIT " . int($count) if ($count > 0);
   return (db_query($sql,$list,@bind) < 0 ? -1 : 0);
 }

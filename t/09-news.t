@@ -42,7 +42,7 @@ subtest 'get_news_list' => sub {
     my @l;
     reset_log();
     is(get_news_list(5, 3, \@l), 0, 'active messages');
-    like($sql[0], qr/WHERE \(server=-1 OR server=\?\) AND \(coalesce\(expiration,0\) <= 0 OR expiration > \?\) ORDER BY cdate DESC, id DESC LIMIT 3$/,
+    like($sql[0], qr/WHERE \(server=-1 OR server=\?\) AND \(coalesce\(expiration,0\) <= 0 OR expiration > \?\) ORDER BY cdate DESC NULLS LAST, id DESC LIMIT 3$/,
          '... skips expired ones, newest first, limited');
     is($bind[0][0], 5, '... server bound');
     ok(abs($bind[0][1] - time()) < 5, '... compared with now');
