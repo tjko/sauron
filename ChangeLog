@@ -1,5 +1,20 @@
 0.9.0 (beta)
 
+	- Passwords are stored as SHA-512 crypt with 300000 rounds
+	  ($SAURON_PWD_MODE=2, the new default). An older MD5, DES or
+	  weaker SHA-512 hash is replaced at the next successful web login.
+	  Salts come from /dev/urandom. Hashes of other crypt methods
+	  supported by the C library (yescrypt, bcrypt) are accepted [svamberg]
+
+	- Web UI login: failed logins are counted per user and address and
+	  per address ($SAURON_LOGIN_MAX_FAILURES,
+	  $SAURON_LOGIN_MAX_FAILURES_ADDR, $SAURON_LOGIN_FAILURE_WINDOW);
+	  over the limit the login is refused without checking the password.
+	  An unknown user or a locked account takes as long as a password
+	  check.
+	  New table login_failures (sql/*.sql and dbconvert_1.7to1.8
+	  updated) [svamberg]
+
 	- Web UI login: the session id is 128 random bits and the session
 	  cookie is HttpOnly and SameSite=Lax (Secure with
 	  SAURON_SECURE_COOKIES). A link to a page in Sauron still leads
