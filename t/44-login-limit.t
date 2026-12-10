@@ -182,6 +182,16 @@ like(login($A, $user, 'short-pw'), qr/Login ok/, 'DES: an 8-character password')
 like(one_value("SELECT password FROM users WHERE id=$uid"), qr{\ACRYPT:\$6\$},
      '... is replaced by SHA-512 crypt');
 
+# DES ignores the 8th bit: a non-ASCII password may match another one
+setup_ok("UPDATE users SET password='" . pwd_crypt_unix('abcdefgh', 'ab') .
+         "' WHERE id=$uid");
+like(login($A, $user, "\xc3\xa1bcdefgh"), qr/Login ok/,
+     "DES: '\x{e1}bcdefgh' matches 'abcdefgh'");
+like(one_value("SELECT password FROM users WHERE id=$uid"), qr/\ACRYPT:\S{13}\z/,
+     '... and the DES hash is kept');
+setup_ok("UPDATE users SET password='" . pwd_crypt_unix('short-pw', 'ab') .
+         "' WHERE id=$uid");
+
 # --- without the table the login works (and logs an error) ---------------
 setup_ok("ALTER TABLE login_failures RENAME TO login_failures_t44");
 $renamed = 1;

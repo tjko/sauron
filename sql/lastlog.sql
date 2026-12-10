@@ -34,4 +34,5 @@ CREATE TABLE login_failures (
 );
 
 CREATE INDEX login_failures_addr_index ON login_failures (addr,date);
+CREATE INDEX login_failures_date_index ON login_failures (date);
 

@@ -86,6 +86,36 @@ subtest 'legacy hashes' => sub {
     }
 };
 
+subtest 'pwd_pad_time' => sub {
+    plan skip_all => 'crypt() has no SHA-512 support' unless ($crypt_ok);
+    require Time::HiRes;
+    my $t = sub { my $t0 = Time::HiRes::time(); $_[0]->();
+                  return Time::HiRes::time() - $t0 };
+    my $cur = pwd_make('secret pwd', 2);
+    # the time of a failed check of a current hash
+    my $ref = $t->(sub { pwd_check('wrong', $cur) });
+
+    my $unknown = $t->(sub { pwd_pad_time('wrong', undef, 2) });
+    cmp_ok($unknown, '>', 0.5 * $ref, 'unknown user: about one current check');
+    cmp_ok($t->(sub { pwd_pad_time('wrong', $cur, 2) }), '<', 0.2 * $ref,
+           'current hash: no padding');
+    my $md5 = pwd_make('secret pwd', 0);
+    cmp_ok($t->(sub { pwd_check('wrong', $md5); pwd_pad_time('wrong', $md5, 2) }),
+           '>', 0.5 * $ref, 'MD5 hash: padded');
+    cmp_ok($t->(sub { pwd_pad_time('wrong', 'LOCKED:MD5:1:abc', 2) }),
+           '>', 0.5 * $ref, 'locked account: padded');
+    my $half = pwd_crypt_sha512('secret pwd', 'abcdefgh', int($rounds / 2));
+    my $both = $t->(sub { pwd_check('wrong', $half); pwd_pad_time('wrong', $half, 2) });
+    cmp_ok($both, '<', 1.6 * $ref, 'fewer rounds: only the missing rounds');
+    cmp_ok($both, '>', 0.5 * $ref, '... but they are added');
+    cmp_ok($t->(sub { pwd_pad_time('wrong', undef, 0) }), '<', 0.2 * $ref,
+           'mode 0: a cheap padding');
+
+    my $sha256 = crypt('secret pwd', '$5$abcdefgh$');
+    is(pwd_needs_rehash("CRYPT:$sha256", 2), 1, 'SHA-256 crypt is replaced')
+        if (defined $sha256 && $sha256 =~ /^\$5\$/);
+};
+
 subtest 'locked or missing passwords' => sub {
     is(pwd_check('x', undef), -2, 'no password: -2');
     is(pwd_check('x', 'LOCKED:MD5:1:abc'), -2, 'locked account: -2');

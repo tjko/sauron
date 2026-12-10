@@ -793,12 +793,9 @@ sub login_auth() {
       } else {
 	$local_auth = 1;
 	$pwd_chk = pwd_check($p,$user{password});
-	# a locked account or a cheap old hash answers at once: spend the
-	# time of a current hash, so the answer time does not tell that the
-	# user exists
-	pwd_make($p,$SAURON_PWD_MODE)
-	  if ($pwd_chk != 0 && ($pwd_chk == -2 ||
-			       pwd_needs_rehash($user{password},2)));
+	# a locked account or an old hash answers sooner: the answer time
+	# must not tell that the user exists
+	pwd_pad_time($p,$user{password},$SAURON_PWD_MODE) if ($pwd_chk != 0);
       }
       if ( ($pwd_chk == 0) && (!defined($user{expiration}) ||
 	   $user{expiration} == 0 || $user{expiration} > time()) ) {
@@ -892,7 +889,7 @@ sub login_auth() {
     elsif ($SAURON_AUTH_MODE != 1 && !$SAURON_AUTH_PROG) {
       # unknown user: spend the time of a password check anyway, so the
       # answer time does not tell which user names exist
-      pwd_make($p,$SAURON_PWD_MODE);
+      pwd_pad_time($p,undef,$SAURON_PWD_MODE);
     }
     if ($login_debug) {
 	print LOGIN_DEBUG $login_time,": ", $u, "\n",
@@ -977,9 +974,10 @@ sub pwd_rehash($$) {
   my($user,$password) = @_;
 
   return unless (pwd_needs_rehash($user->{password},$SAURON_PWD_MODE));
-  # DES crypt checks only the first 8 characters: a longer password that
-  # matched may differ from the real one after them
-  return if ($user->{password} =~ /^CRYPT:\S{13}$/ && length($password) > 8);
+  # DES crypt checks only the first 8 characters and only 7 bits of each:
+  # a longer or non-ASCII password that matched may differ from the real one
+  return if ($user->{password} =~ /^CRYPT:\S{13}$/ &&
+	     (length($password) > 8 || $password =~ /[^\x00-\x7f]/));
   my $new = pwd_make($password,$SAURON_PWD_MODE);
   unless (defined $new) {
     logmsg("err","cannot make a new password hash for ($user->{username})");

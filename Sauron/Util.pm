@@ -73,6 +73,7 @@ $VERSION = '$Id:$ ';
 	     pwd_crypt_unix
 	     pwd_crypt_sha512
 	     pwd_needs_rehash
+	     pwd_pad_time
 	     pwd_make
 	     pwd_check
 	     pwd_external_check
@@ -917,12 +918,48 @@ sub pwd_check($$) {
   return -2;
 }
 
+# pwd_pad_time($password,$pwd,$mode)
+#
+# After a failed check of $password against the stored hash $pwd (undef
+# for an unknown user), spends about the time a check of a hash of
+# pwd_make($mode) takes, so the answer time does not tell whether the user
+# exists or how old its hash is. In mode 2: the full time of SHA-512 crypt
+# with PWD_SHA512_ROUNDS rounds for no hash, a locked account or a cheap
+# old hash, the missing rounds for SHA-512 crypt with fewer rounds, nothing
+# for a current hash or another modular crypt method (yescrypt, bcrypt).
+# In the weak modes 0 and 1: one hash of that mode for no hash or a locked
+# account.
+sub pwd_pad_time($$$) {
+  my($password,$pwd,$mode) = @_;
+  my $rounds = PWD_SHA512_ROUNDS;
+
+  $mode //= 2;
+  $password //= '';
+  if ($mode eq '0' || $mode eq '1') {
+    pwd_make($password,$mode)
+      unless (defined $pwd && $pwd =~ /^(CRYPT|MD5):/);
+    return;
+  }
+  if (defined $pwd && $pwd =~ /^CRYPT:\$6\$(?:rounds=(\d+)\$)?/) {
+    my $r = $1 // 5000;
+    return if ($r >= $rounds);
+    $rounds -= $r;
+  }
+  elsif (defined $pwd && $pwd =~ /^CRYPT:\$[0-9a-z]+\$/ &&
+	 !pwd_needs_rehash($pwd,2)) {
+    return;
+  }
+  $rounds = 1000 if ($rounds < 1000);
+  pwd_crypt_sha512($password,'0123456789abcdef',$rounds);
+}
+
 # pwd_needs_rehash($pwd,$mode)
 #
 # Returns 1 if the stored hash $pwd is weaker than what pwd_make($mode)
-# makes now (MD5, DES or MD5 crypt, or SHA-512 crypt with fewer than
-# PWD_SHA512_ROUNDS rounds), so it should be replaced after a successful
-# login; 0 otherwise. Modes 0 and 1 (weak methods chosen in the
+# makes now (MD5, DES, MD5 crypt, SHA-256 crypt, or SHA-512 crypt with
+# fewer than PWD_SHA512_ROUNDS rounds), so it should be replaced after a
+# successful login; 0 otherwise (also for other modular crypt methods such
+# as yescrypt or bcrypt). Modes 0 and 1 (weak methods chosen in the
 # configuration) never ask for a new hash.
 sub pwd_needs_rehash($$) {
   my($pwd,$mode) = @_;
@@ -931,7 +968,7 @@ sub pwd_needs_rehash($$) {
   return 0 if ($mode eq '0' || $mode eq '1');
   return 0 unless (defined $pwd);
   return 1 if ($pwd =~ /^MD5:\S+:\S+$/);
-  return 1 if ($pwd =~ /^CRYPT:\$(1|md5)\$/);
+  return 1 if ($pwd =~ /^CRYPT:\$(1|md5|5)\$/);
   if ($pwd =~ /^CRYPT:\$6\$/) {
     return 0 if ($pwd =~ /^CRYPT:\$6\$rounds=(\d+)\$/ &&
 		 $1 >= PWD_SHA512_ROUNDS);
