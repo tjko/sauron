@@ -374,14 +374,22 @@ sub _motd_get {
 }
 
 # _motd_update(\%rec) -> result of update_news()
-# The form shows the expiration date as D-M-YYYY only and turns it back
+# An unchanged text is kept as stored (see below). The form shows the expiration date as D-M-YYYY only and turns it back
 # into midnight; an unchanged date keeps the stored time of day, so that
 # editing the text does not hide the message earlier.
 sub _motd_update($) {
   my($rec) = @_;
   my %old;
 
-  if (get_news($rec->{id},\%old) == 0 && $old{expiration} > 0) {
+  return -1 if (get_news($rec->{id},\%old) < 0);
+  # An unchanged message keeps its stored text: the form encodes < and >
+  # of the submitted text, which would break the HTML of a message stored
+  # before that (or put in by SQL).
+  my $norm = sub { my $t = shift // ''; $t =~ s/\r//g; $t =~ s/\s+\z//;
+		   return $t; };
+  $rec->{info} = $old{info}
+    if ($norm->(scalar(param('motdedit_info'))) eq $norm->($old{info}));
+  if ($old{expiration} > 0) {
     my($d,$m,$y) = (localtime($old{expiration}))[3,4,5];
     my $given = scalar(param('motdedit_expiration')) // '';
     # the same day in any accepted form (1-3-2027, 01.03.2027, 1/3/2027)
@@ -447,8 +455,10 @@ sub _motd_list($$) {
             hidden(-name=>'sub',-value=>'motdhide',-override=>1),
             hidden(-name=>'motdhide_id',-value=>$id,-override=>1),
             ($hidden ?
-	     submit(-name=>'motdhide_show',-value=>'Show') :
-	     submit(-name=>'motdhide_hide',-value=>'Hide')),
+	     submit(-name=>'motdhide_show',-value=>'Show',
+		    -title=>'Show the message again, with no expiration date') :
+	     submit(-name=>'motdhide_hide',-value=>'Hide',
+		    -title=>'Hide the message now (sets its expiration date to now)')),
             end_form,
             ' ', a({-href=>"$selfurl?menu=login&sub=motdedit&news_id=$id"},
 		   'Edit'),
@@ -754,7 +764,9 @@ sub menu_handler {
       if (set_news_expiration($id, $hide ? time() : 0) < 0) {
 	alert1("Cannot update news message: " . db_lasterrormsg());
       } else {
-	success1($hide ? "News message hidden." : "News message shown again.");
+	success1($hide ? "News message hidden (its expiration date is now)." :
+		 "News message shown again, with no expiration date " .
+		 "(use Edit to set one).");
       }
     }
     _motd_list($serverid,$selfurl);

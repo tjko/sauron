@@ -177,6 +177,23 @@ $out = req(cookie => $c, method => 'POST', token => 1,
 like($out, qr/News record successfully updated/, 'Edit the text only');
 is(news_exp($id_future), $exp_future, '... expiration time unchanged');
 
+# A message with HTML put in by SQL keeps its markup when only its
+# expiration date is edited (the form encodes < and > of a changed text)
+my $html = "$tag-html <b>bold</b>";
+setup_ok("INSERT INTO news (server,info,cdate,cuser) " .
+         "VALUES (-1,'$html',$now,'$user')");
+my $id_html = news_id($html);
+$out = req(cookie => $c, method => 'POST', token => 1,
+           param => { menu => 'login', sub => 'motdedit',
+                      motdedit_id => $id_html, motdedit_re_edit => 1,
+                      motdedit_server => -1,
+                      motdedit_info => "$html\r\n",
+                      motdedit_expiration => '+3d',
+                      motdedit_submit => 'Apply' });
+like($out, qr/News record successfully updated/, 'Edit the date of an HTML message');
+ok(defined news_id($html), '... markup kept');
+ok(news_exp($id_html) > time() + 2*86400, '... expiration date set');
+
 # Delete
 $out = req(cookie => $c, param => { menu => 'login', sub => 'motddel',
                                     news_id => $id_active });
