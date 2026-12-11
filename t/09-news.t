@@ -109,9 +109,24 @@ subtest 'expiration date check (form_check_field)' => sub {
     is(form_check_field($f, '+2d', 0), '', 'relative date');
     isnt(form_check_field($f, '31-02-2027', 0), '', 'impossible day refused');
     isnt(form_check_field($f, '1-13-2027', 0), '', 'impossible month refused');
-    isnt(form_check_field($f, '1-1-2040', 0), '', 'date past 2038 refused (INT4)');
-    isnt(form_check_field($f, '+20y', 0), '', '... also a relative one');
-    is(form_check_field($f, '+5y', 0), '', 'a few years ahead allowed');
+    is(form_check_field($f, '1-1-2040', 0), '', 'date past 2038 allowed (cut later)');
+};
+
+subtest 'expiration date past INT4 is cut (form_check_form)' => sub {
+    my $form = { data => [ { ftype => 1, tag => 'expiration',
+                             name => 'Expiration', type => 'expiration',
+                             empty => 1 } ] };
+    for my $v ('1-1-2040', '+20y') {
+        my %d;
+        CGI::param('x_expiration', $v);
+        is(form_check_form('x', \%d, $form), 0, "$v accepted");
+        is($d{expiration}, 2147483647, '... cut to the INT4 maximum');
+    }
+    my %d;
+    CGI::param('x_expiration', '+2d');
+    form_check_form('x', \%d, $form);
+    ok($d{expiration} > time() + 86400 && $d{expiration} < time() + 3*86400,
+       'a near date is not changed');
 };
 
 done_testing();
