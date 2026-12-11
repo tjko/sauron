@@ -44,7 +44,7 @@ my @sessions;
 sub cleanup {
     my $s = join(',', map { /=([0-9A-Fa-f]+)$/ ? "'$1'" : () } @sessions);
     db_exec("DELETE FROM utmp WHERE cookie IN ($s)") if ($s);
-    for my $sql ("DELETE FROM news WHERE info LIKE '$tag%'",
+    for my $sql ("DELETE FROM news WHERE info LIKE '%$tag%'",
                  "DELETE FROM utmp WHERE uid IN ($uid,$uid2)",
                  "DELETE FROM lastlog WHERE uid IN ($uid,$uid2)",
                  "DELETE FROM users WHERE id IN ($uid,$uid2)",
@@ -181,8 +181,8 @@ is(news_exp($id_future), $exp_future, '... expiration time unchanged');
 # expiration date is edited (the form encodes < and > of a changed text)
 my $html = "$tag-html <b>bold</b>";
 setup_ok("INSERT INTO news (server,info,cdate,cuser) " .
-         "VALUES (-1,'$html',$now,'$user')");
-my $id_html = news_id($html);
+         "VALUES (-1,E'\\n$html',$now,'$user')");
+my $id_html = news_id("\n$html");
 $out = req(cookie => $c, method => 'POST', token => 1,
            param => { menu => 'login', sub => 'motdedit',
                       motdedit_id => $id_html, motdedit_re_edit => 1,
@@ -191,7 +191,7 @@ $out = req(cookie => $c, method => 'POST', token => 1,
                       motdedit_expiration => '+3d',
                       motdedit_submit => 'Apply' });
 like($out, qr/News record successfully updated/, 'Edit the date of an HTML message');
-ok(defined news_id($html), '... markup kept');
+ok(defined news_id("\n$html"), '... markup kept');
 ok(news_exp($id_html) > time() + 2*86400, '... expiration date set');
 
 # An impossible date is refused as invalid data (timelocal() used to die)
