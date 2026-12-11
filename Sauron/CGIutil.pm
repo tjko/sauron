@@ -429,11 +429,15 @@ sub form_check_field($$$) {
     return 'Invalid expiration date specification'
       unless ($value =~ /^(\d{1,2}[\-\.\/]\d{1,2}[\-\.\/]\d{4}|\+\d+[dmy])$/);
     # a date that does not exist (31-02-2027) would make timelocal() die
-    # in form_check_form()
+    # in form_check_form(); the date is stored in an INT4 column
+    my $t;
     if ($value =~ /^(\d{1,2})[\-\.\/](\d{1,2})[\-\.\/](\d{4})$/) {
-      return 'Invalid expiration date'
-	unless (eval { timelocal(0,0,0,$1,$2-1,$3-1900); 1 });
+      $t = eval { timelocal(0,0,0,$1,$2-1,$3-1900) };
+    } elsif ($value =~ /^\+(\d+)([dmy])$/) {
+      $t = time() + $1 * {d=>86400, m=>86400*30, y=>86400*365}->{$2};
     }
+    return 'Invalid expiration date'
+      unless (defined $t && $t > 0 && $t <= 2147483647);
     return '';
   } elsif ($type eq 'daterange') {
     return 'Invalid date range specification'

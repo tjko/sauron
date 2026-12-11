@@ -109,6 +109,9 @@ subtest 'expiration date check (form_check_field)' => sub {
     is(form_check_field($f, '+2d', 0), '', 'relative date');
     isnt(form_check_field($f, '31-02-2027', 0), '', 'impossible day refused');
     isnt(form_check_field($f, '1-13-2027', 0), '', 'impossible month refused');
+    isnt(form_check_field($f, '1-1-2040', 0), '', 'date past 2038 refused (INT4)');
+    isnt(form_check_field($f, '+20y', 0), '', '... also a relative one');
+    is(form_check_field($f, '+5y', 0), '', 'a few years ahead allowed');
 };
 
 done_testing();
