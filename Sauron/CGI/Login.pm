@@ -388,13 +388,16 @@ sub _motd_update($) {
   # An unchanged message keeps its stored text: the form encodes < and >
   # of the submitted text, which would break the HTML of a message stored
   # before that (or put in by SQL).
-  # Only what the textarea and the browser change is ignored: CRLF line
-  # ends, a newline right after <textarea> (dropped) and newlines at
-  # the end.
-  my $norm = sub { my $t = shift // ''; $t =~ s/\r//g;
-		   $t =~ s/\A\n//; $t =~ s/\n+\z//; return $t; };
-  $rec->{info} = $old{info}
-    if ($norm->(scalar(param('motdedit_info'))) eq $norm->($old{info}));
+  # The stored text is compared as the form shows it: form_magic() cuts
+  # trailing whitespace, the browser drops a newline right after
+  # <textarea> and sends line ends as CRLF.
+  my $shown = $old{info} // '';
+  $shown =~ s/\r\n?/\n/g;
+  $shown =~ s/\s+\z//;
+  $shown =~ s/\A\n//;
+  my $given = scalar(param('motdedit_info')) // '';
+  $given =~ s/\r\n?/\n/g;
+  $rec->{info} = $old{info} if ($given eq $shown);
   if ($old{expiration} > 0) {
     my($d,$m,$y) = (localtime($old{expiration}))[3,4,5];
     my $given = scalar(param('motdedit_expiration')) // '';

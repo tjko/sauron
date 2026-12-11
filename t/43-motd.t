@@ -184,17 +184,20 @@ is(news_exp($id_future), $exp_future, '... expiration time unchanged');
 # expiration date is edited (the form encodes < and > of a changed text)
 my $html = "$tag-html <b>bold</b>";
 setup_ok("INSERT INTO news (server,info,cdate,cuser) " .
-         "VALUES (-1,E'\\n$html',$now,'$user')");
-my $id_html = news_id("\n$html");
+         "VALUES (-1,E'\\n\\n$html\\t ',$now,'$user')");
+# as the browser sends it back: one newline after <textarea> dropped,
+# trailing whitespace cut by the form, CRLF line ends
+my $html_stored = "\n\n$html\t ";
+my $id_html = news_id($html_stored);
 $out = req(cookie => $c, method => 'POST', token => 1,
            param => { menu => 'login', sub => 'motdedit',
                       motdedit_id => $id_html, motdedit_re_edit => 1,
                       motdedit_server => -1,
-                      motdedit_info => "$html\r\n",
+                      motdedit_info => "\r\n$html",
                       motdedit_expiration => '+3d',
                       motdedit_submit => 'Apply' });
 like($out, qr/News record successfully updated/, 'Edit the date of an HTML message');
-ok(defined news_id("\n$html"), '... markup kept');
+ok(defined news_id($html_stored), '... markup and whitespace kept');
 ok(news_exp($id_html) > time() + 2*86400, '... expiration date set');
 
 # An impossible date is refused as invalid data (timelocal() used to die)
