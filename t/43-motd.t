@@ -194,6 +194,15 @@ like($out, qr/News record successfully updated/, 'Edit the date of an HTML messa
 ok(defined news_id($html), '... markup kept');
 ok(news_exp($id_html) > time() + 2*86400, '... expiration date set');
 
+# An impossible date is refused as invalid data (timelocal() used to die)
+$out = req(cookie => $c, method => 'POST', token => 1,
+           param => { menu => 'login', sub => 'motdedit',
+                      motdedit_id => $id_html, motdedit_re_edit => 1,
+                      motdedit_server => -1, motdedit_info => $html,
+                      motdedit_expiration => '31-02-2027',
+                      motdedit_submit => 'Apply' });
+like($out, qr/Invalid data in form/, 'impossible expiration date refused');
+
 # Delete
 $out = req(cookie => $c, param => { menu => 'login', sub => 'motddel',
                                     news_id => $id_active });

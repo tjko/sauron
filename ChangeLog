@@ -6,6 +6,9 @@
 	  Uses the existing news.expiration column, no schema change
 	  [svamberg]
 
+	- Web UI: an expiration date that does not exist (31-02-2027) is
+	  refused as invalid in every form; it made the page fail [svamberg]
+
 	- Web UI login: the session id is 128 random bits and the session
 	  cookie is HttpOnly and SameSite=Lax (Secure with
 	  SAURON_SECURE_COOKIES). A link to a page in Sauron still leads

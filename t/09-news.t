@@ -21,6 +21,7 @@ BEGIN {
 our $SAURON_DNSNAME_CHECK_LEVEL = 0;
 
 use Sauron::BackEnd;
+use Sauron::CGIutil;
 
 my (@sql, @bind, @rows);
 {
@@ -100,6 +101,14 @@ subtest 'set_news_expiration / delete_news' => sub {
     like($sql[1], qr/SET expiration=NULL,/, 'show: expiration cleared');
     delete_news(3);
     is($sql[2], 'DELETE FROM news WHERE id=3', 'delete');
+};
+
+subtest 'expiration date check (form_check_field)' => sub {
+    my $f = { ftype => 1, tag => 'expiration', type => 'expiration' };
+    is(form_check_field($f, '1-3-2027', 0), '', 'valid date');
+    is(form_check_field($f, '+2d', 0), '', 'relative date');
+    isnt(form_check_field($f, '31-02-2027', 0), '', 'impossible day refused');
+    isnt(form_check_field($f, '1-13-2027', 0), '', 'impossible month refused');
 };
 
 done_testing();

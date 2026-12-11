@@ -370,6 +370,9 @@ sub _motd_get {
 		    ($serverid > 0 && $rec->{server} == $serverid));
   $rec->{cdate_str} = ($rec->{cdate} > 0 ? localtime($rec->{cdate}) : '');
   $rec->{mdate_str} = ($rec->{mdate} > 0 ? localtime($rec->{mdate}) : '');
+  # read-only fields are printed as they are; update_news() does not
+  # store cuser/muser from the record
+  $rec->{$_} = encode_entities($rec->{$_} // '') for (qw(cuser muser));
   return 0;
 }
 
