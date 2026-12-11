@@ -23,6 +23,8 @@ my $rounds = Sauron::Util::PWD_SHA512_ROUNDS();
 my $crypt_ok = (crypt('x', '$6$rounds=1000$ab$') // '') =~ /^\$6\$/;
 
 subtest 'pwd_salt' => sub {
+    my $n = () = Sauron::Util::pwd_salt(64) =~ /[.\/0-9A-Za-z]/g;
+    is($n, 64, 'only salt alphabet characters');
     my $s = Sauron::Util::pwd_salt(16);
     like($s, qr{\A[./0-9A-Za-z]{16}\z}, '16 salt characters');
     isnt(Sauron::Util::pwd_salt(16), $s, 'two salts differ');
@@ -110,6 +112,21 @@ subtest 'pwd_pad_time' => sub {
     cmp_ok($both, '>', 0.5 * $ref, '... but they are added');
     cmp_ok($t->(sub { pwd_pad_time('wrong', undef, 0) }), '<', 0.2 * $ref,
            'mode 0: a cheap padding');
+
+    # a cheap imported modular hash (bcrypt cost 4): padded by the time
+    # the check took
+    my $bc = crypt('secret pwd', '$2b$04$abcdefghijklmnopqrstuu');
+    if (defined $bc && $bc =~ /^\$2b\$/) {
+        my $total = $t->(sub {
+            my $t0 = Time::HiRes::time();
+            pwd_check('wrong', "CRYPT:$bc");
+            pwd_pad_time('wrong', "CRYPT:$bc", 2, Time::HiRes::time() - $t0);
+        });
+        cmp_ok($total, '>', 0.5 * $ref, 'cheap bcrypt hash: padded');
+        cmp_ok($total, '<', 1.6 * $ref, '... to about one current check');
+        cmp_ok($t->(sub { pwd_pad_time('wrong', "CRYPT:$bc", 2, 2 * $ref) }),
+               '<', 0.2 * $ref, 'a check slower than a current one: no padding');
+    }
 
     my $sha256 = crypt('secret pwd', '$5$abcdefgh$');
     is(pwd_needs_rehash("CRYPT:$sha256", 2), 1, 'SHA-256 crypt is replaced')

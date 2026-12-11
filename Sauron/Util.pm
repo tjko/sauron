@@ -9,6 +9,7 @@ require Exporter;
 use Sauron::SetupIO;
 use Time::Local 'timelocal_nocheck';
 use Digest::MD5;
+use Time::HiRes ();
 use File::Basename ();
 use File::Spec;
 use Cwd ();
@@ -797,12 +798,16 @@ use constant PWD_SHA512_ROUNDS => 300000;
 # taken from /dev/urandom, or undef if /dev/urandom cannot be read.
 sub pwd_salt($) {
   my($len) = @_;
+  # the salt alphabet of crypt(3): 64 characters. Each random byte picks
+  # one character as byte % 64; the length must divide 256, or some
+  # characters would be more likely than others
   my $smap = './0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz';
+  my $n = length($smap);
+  return undef if (256 % $n);
 
   my $hex = random_hex($len);
   return undef unless (defined $hex && length($hex) == 2*$len);
-  # 256 is a multiple of 64: every character is equally likely
-  return join('', map { substr($smap, $_ % 64, 1) } unpack('C*', pack('H*', $hex)));
+  return join('', map { substr($smap, $_ % $n, 1) } unpack('C*', pack('H*', $hex)));
 }
 
 # encrypts given password using salt... (MD5 based)
@@ -918,7 +923,7 @@ sub pwd_check($$) {
   return -2;
 }
 
-# pwd_pad_time($password,$pwd,$mode)
+# pwd_pad_time($password,$pwd,$mode[,$elapsed])
 #
 # After a failed check of $password against the stored hash $pwd (undef
 # for an unknown user), spends about the time a check of a hash of
@@ -926,11 +931,13 @@ sub pwd_check($$) {
 # exists or how old its hash is. In mode 2: the full time of SHA-512 crypt
 # with PWD_SHA512_ROUNDS rounds for no hash, a locked account or a cheap
 # old hash, the missing rounds for SHA-512 crypt with fewer rounds, nothing
-# for a current hash or another modular crypt method (yescrypt, bcrypt).
-# In the weak modes 0 and 1: one hash of that mode for no hash or a locked
-# account.
-sub pwd_pad_time($$$) {
-  my($password,$pwd,$mode) = @_;
+# for a current hash. For another modular crypt method (yescrypt, bcrypt...,
+# whose cost is not known here) $elapsed, the seconds the failed check
+# took, is compared with the time of a current hash (estimated from a
+# short SHA-512 crypt) and the rest is spent. In the weak modes 0 and 1:
+# one hash of that mode for no hash or a locked account.
+sub pwd_pad_time($$$;$) {
+  my($password,$pwd,$mode,$elapsed) = @_;
   my $rounds = PWD_SHA512_ROUNDS;
 
   $mode //= 2;
@@ -947,7 +954,16 @@ sub pwd_pad_time($$$) {
   }
   elsif (defined $pwd && $pwd =~ /^CRYPT:\$[0-9a-z]+\$/ &&
 	 !pwd_needs_rehash($pwd,2)) {
-    return;
+    return unless (defined $elapsed && $elapsed >= 0);
+    my $sample = 10000;
+    my $t0 = Time::HiRes::time();
+    pwd_crypt_sha512($password,'0123456789abcdef',$sample);
+    my $t = Time::HiRes::time() - $t0;
+    return unless ($t > 0);
+    my $full = $t * $rounds / $sample;
+    return if ($elapsed + $t >= $full);
+    $rounds = int($rounds * (1 - ($elapsed + $t) / $full));
+    return if ($rounds < 1000);
   }
   $rounds = 1000 if ($rounds < 1000);
   pwd_crypt_sha512($password,'0123456789abcdef',$rounds);

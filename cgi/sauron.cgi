@@ -16,6 +16,7 @@ use Sauron::CGI::Utils;
 use Sauron::Sauron;
 use HTML::Entities;
 use Data::Dumper;
+use Time::HiRes ();
 use strict;
 use warnings;
 use open ':locale';
@@ -792,10 +793,13 @@ sub login_auth() {
 	}
       } else {
 	$local_auth = 1;
+	my $t0 = Time::HiRes::time();
 	$pwd_chk = pwd_check($p,$user{password});
+	my $elapsed = Time::HiRes::time() - $t0;
 	# a locked account or an old hash answers sooner: the answer time
 	# must not tell that the user exists
-	pwd_pad_time($p,$user{password},$SAURON_PWD_MODE) if ($pwd_chk != 0);
+	pwd_pad_time($p,$user{password},$SAURON_PWD_MODE,$elapsed)
+	  if ($pwd_chk != 0);
       }
       if ( ($pwd_chk == 0) && (!defined($user{expiration}) ||
 	   $user{expiration} == 0 || $user{expiration} > time()) ) {
