@@ -14,9 +14,12 @@ use lib "$FindBin::Bin/..", "$FindBin::Bin/lib";
 use Test::More;
 use SauronCGIRun;
 
-my $db_link = "$FindBin::Bin/../Sauron/DB.pm";
-unless (-e $db_link) {
-    symlink("DB-DBI.pm", $db_link) or die "Cannot create DB.pm symlink: $!";
+# in BEGIN: 'use Sauron::DB' below loads Sauron/DB.pm at compile time
+BEGIN {
+    my $db_link = "$FindBin::Bin/../Sauron/DB.pm";
+    unless (-e $db_link) {
+        symlink("DB-DBI.pm", $db_link) or die "Cannot create DB.pm symlink: $!";
+    }
 }
 
 our $DB_DSN      = $ENV{SAURON_TEST_DSN}      || '';
