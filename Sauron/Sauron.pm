@@ -46,7 +46,7 @@ sub set_defaults() {
   $main::SAURON_DEBUG_MODE = 0;
   $main::SAURON_PRIVILEGE_MODE = 0;
   $main::SAURON_CHARSET='utf-8';
-  $main::SAURON_PWD_MODE = 1;
+  $main::SAURON_PWD_MODE = 2;
   $main::SAURON_DHCP2_MODE = 0;
   $main::SAURON_MAIL_FROM = '';
   undef $main::SAURON_MAILER;
@@ -69,6 +69,9 @@ sub set_defaults() {
   $main::SAURON_ENV_NAME = '';
   $main::SAURON_AUTH_MODE = 0;
   $main::SAURON_AUTH_PROG = '';
+  $main::SAURON_LOGIN_MAX_FAILURES = 5;
+  $main::SAURON_LOGIN_MAX_FAILURES_ADDR = 20;
+  $main::SAURON_LOGIN_FAILURE_WINDOW = 900;
   $main::SAURON_DHCP_CHK_PROG = '';
   $main::SAURON_DHCP_CHK_ARGS  = '-4 -q -t -cf';
   $main::SAURON_DHCP6_CHK_ARGS = '-6 -q -t -cf';
@@ -158,6 +161,9 @@ sub print_config() {
   print "SAURON_NMAP_TIMEOUT=",$main::SAURON_NMAP_TIMEOUT,"\n";
   print "SAURON_SECURE_COOKIES=",$main::SAURON_SECURE_COOKIES,"\n";
   print "SAURON_USER_TIMEOUT=",$main::SAURON_USER_TIMEOUT,"\n";
+  print "SAURON_LOGIN_MAX_FAILURES=",$main::SAURON_LOGIN_MAX_FAILURES,"\n";
+  print "SAURON_LOGIN_MAX_FAILURES_ADDR=",$main::SAURON_LOGIN_MAX_FAILURES_ADDR,"\n";
+  print "SAURON_LOGIN_FAILURE_WINDOW=",$main::SAURON_LOGIN_FAILURE_WINDOW,"\n";
   print "SAURON_ICON_PATH=",$main::SAURON_ICON_PATH,"\n";
   print "SAURON_TOPMENU_BGCOLOR=",$main::SAURON_TOPMENU_BGCOLOR,"\n";
   print "SAURON_TOPMENU_FONTCOLOR=",$main::SAURON_TOPMENU_FONTCOLOR,"\n";

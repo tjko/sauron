@@ -526,6 +526,10 @@ sub menu_handler {
 	} else {
 	  unless (pwd_check(param('passwd_old'),$user{password})) {
 	    my $password=pwd_make(param('passwd_new1'),$main::SAURON_PWD_MODE);
+	    unless (defined $password) {
+	      alert1("Cannot encrypt the new password! Password not changed.");
+	      return;
+	    }
 	    my $ticks=time();
 	    if (db_exec("UPDATE users SET password='$password', " .
 			"last_pwd=$ticks WHERE id=$state->{uid};") < 0) {

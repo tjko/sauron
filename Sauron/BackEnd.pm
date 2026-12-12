@@ -169,6 +169,10 @@ $VERSION = '$Id:$ ';
 	     cgi_disabled
 	     get_permissions
 	     update_lastlog
+	     login_failure_counts
+	     login_failure_add
+	     login_failure_remove
+	     login_failure_clear
 	     update_history
 	     fix_utmp
 	     get_lastlog
@@ -5289,6 +5293,75 @@ sub update_lastlog($$$$$) {
     return -10 if (db_exec("UPDATE lastlog SET ldate=$ldate,state=$type " .
 			   "WHERE sid=$sid;") < 0);
   }
+  return 0;
+}
+
+# login_failure_counts($user,$addr,$window)
+#
+# Counts failed web logins of the last $window seconds: from $addr for the
+# user $user, and from $addr for any user. Returns the list
+# ($user_addr_count,$addr_count), or an empty list on a database error.
+sub login_failure_counts($$$) {
+  my($user,$addr,$window) = @_;
+  my(@q);
+
+  $window = 0 unless (($window // '') =~ /^\d+\z/);
+  my $since = time() - $window;
+  my $u = db_encode_str($user // '');
+  my $a = db_encode_str($addr // '');
+  return () if (db_query("SELECT COUNT(*), " .
+			 "COALESCE(SUM(CASE WHEN username=$u THEN 1 ELSE 0 END),0) " .
+			 "FROM login_failures WHERE addr=$a AND date > $since",
+			 \@q) < 0);
+  return () unless (@q == 1);
+  return ($q[0][1] + 0, $q[0][0] + 0);
+}
+
+# login_failure_add($user,$addr,$window)
+#
+# Records a failed web login (or a login attempt not yet known to succeed)
+# of $user from $addr and removes records older than $window seconds.
+# Returns the id of the new record, or -10 on a database error.
+sub login_failure_add($$$) {
+  my($user,$addr,$window) = @_;
+  my(@q);
+
+  my $now = time();
+  my $u = db_encode_str($user // '');
+  my $a = db_encode_str($addr // '');
+  return -10 if (db_query("INSERT INTO login_failures (username,addr,date) " .
+			  "VALUES($u,$a,$now) RETURNING id",\@q) < 0);
+  return -10 unless (@q == 1 && ($q[0][0] // '') =~ /^\d+\z/);
+  if (($window // '') =~ /^\d+\z/) {
+    my $old = $now - $window;
+    db_exec("DELETE FROM login_failures WHERE date <= $old");
+  }
+  return $q[0][0];
+}
+
+# login_failure_remove($id)
+#
+# Removes the record $id of login_failure_add(). Returns 0, or -10 on a
+# database error.
+sub login_failure_remove($) {
+  my($id) = @_;
+
+  return -10 unless (($id // '') =~ /^\d+\z/);
+  return -10 if (db_exec("DELETE FROM login_failures WHERE id=$id") < 0);
+  return 0;
+}
+
+# login_failure_clear($user,$addr)
+#
+# Removes the failed logins of $user from $addr (after a successful
+# login). Returns 0, or -10 on a database error.
+sub login_failure_clear($$) {
+  my($user,$addr) = @_;
+
+  my $u = db_encode_str($user // '');
+  my $a = db_encode_str($addr // '');
+  return -10 if (db_exec("DELETE FROM login_failures " .
+			 "WHERE username=$u AND addr=$a") < 0);
   return 0;
 }
 

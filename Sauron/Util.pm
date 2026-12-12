@@ -9,6 +9,7 @@ require Exporter;
 use Sauron::SetupIO;
 use Time::Local 'timelocal_nocheck';
 use Digest::MD5;
+use Time::HiRes ();
 use File::Basename ();
 use File::Spec;
 use Cwd ();
@@ -71,6 +72,9 @@ $VERSION = '$Id:$ ';
 	     add_origin
 	     pwd_crypt_md5
 	     pwd_crypt_unix
+	     pwd_crypt_sha512
+	     pwd_needs_rehash
+	     pwd_pad_time
 	     pwd_make
 	     pwd_check
 	     pwd_external_check
@@ -784,6 +788,28 @@ sub add_origin($$) {
 }
 
 
+# number of SHA-512 crypt rounds for new password hashes (mode 2); a stored
+# hash with fewer rounds is replaced at the next successful login
+use constant PWD_SHA512_ROUNDS => 300000;
+
+# pwd_salt($len)
+#
+# Returns $len random characters of the crypt salt alphabet [./0-9A-Za-z]
+# taken from /dev/urandom, or undef if /dev/urandom cannot be read.
+sub pwd_salt($) {
+  my($len) = @_;
+  # the salt alphabet of crypt(3): 64 characters. Each random byte picks
+  # one character as byte % 64; the length must divide 256, or some
+  # characters would be more likely than others
+  my $smap = './0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz';
+  my $n = length($smap);
+  return undef if (256 % $n);
+
+  my $hex = random_hex($len);
+  return undef unless (defined $hex && length($hex) == 2*$len);
+  return join('', map { substr($smap, $_ % $n, 1) } unpack('C*', pack('H*', $hex)));
+}
+
 # encrypts given password using salt... (MD5 based)
 sub pwd_crypt_md5($$) {
   my($password,$salt) = @_;
@@ -800,43 +826,87 @@ sub pwd_crypt_unix($$) {
   return "CRYPT:" . crypt($password,$salt);
 }
 
+# pwd_crypt_sha512($password,$salt,$rounds)
+#
+# Returns "CRYPT:$6$rounds=<rounds>$<salt>$<hash>" (SHA-512 crypt of the C
+# library), or undef if crypt() does not support SHA-512 or $salt is invalid.
+sub pwd_crypt_sha512($$$) {
+  my($password,$salt,$rounds) = @_;
 
-# encrypts given password
+  return undef unless (defined $salt && $salt =~ /^[.\/0-9A-Za-z]{1,16}\z/ &&
+		       defined $rounds && $rounds =~ /^\d+\z/);
+  my $h = crypt($password, '$6$rounds=' . $rounds . '$' . $salt . '$');
+  return undef unless (defined $h && $h =~ /^\$6\$rounds=\d+\$[^\$]+\$[.\/0-9A-Za-z]+\z/);
+  return "CRYPT:" . $h;
+}
+
+
+# encrypts given password (MD5, weak: use only for compatibility)
 sub pwd_make_md5($) {
   my($password) = @_;
-  my($salt);
 
-  $salt=int(rand(9000000)+1000000);
+  my $salt = pwd_salt(8);
+  return undef unless (defined $salt);
   return pwd_crypt_md5($password,$salt);
 }
 
-# encrypts given password
+# encrypts given password (DES crypt, weak and only the first 8 characters
+# of the password count: use only for compatibility)
 sub pwd_make_unix($) {
   my($password) = @_;
-  my($salt,$smap,$sl,$i);
 
-  $smap = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789./';
-  $sl = length($smap);
-
-  $salt='';
-  for $i (1..2) { $salt .= substr($smap,int(rand($sl)),1); }
+  my $salt = pwd_salt(2);
+  return undef unless (defined $salt);
   return pwd_crypt_unix($password,$salt);
 }
 
-# encrypt given password using configured method
+# encrypts given password (SHA-512 crypt, PWD_SHA512_ROUNDS rounds)
+sub pwd_make_sha512($) {
+  my($password) = @_;
+
+  my $salt = pwd_salt(16);
+  return undef unless (defined $salt);
+  return pwd_crypt_sha512($password,$salt,PWD_SHA512_ROUNDS);
+}
+
+# pwd_make($password,$mode)
+#
+# Encrypts the password using the method $mode (SAURON_PWD_MODE):
+#   0 = MD5 with salt (weak, for compatibility only)
+#   1 = DES Unix crypt (weak, for compatibility only)
+#   2 or anything else = SHA-512 crypt with PWD_SHA512_ROUNDS rounds
+# Returns the string to store in users.password, or undef on error (no
+# random data, or crypt() without SHA-512 support).
 sub pwd_make($$) {
   my($password,$mode) = @_;
 
-  return pwd_make_unix($password) if ($mode == 1);
-  return pwd_make_md5($password)
+  $mode //= 2;
+  return pwd_make_md5($password) if ($mode eq '0');
+  return pwd_make_unix($password) if ($mode eq '1');
+  return pwd_make_sha512($password);
 }
 
 
-# check if passwords match (currently supports standard Unix crypt
-# passwords and our own simple md5 based passwords)
+# pwd_check($password,$pwd)
+#
+# Checks the password against the stored hash $pwd: "CRYPT:" + a modular
+# crypt hash ($6$ SHA-512, $y$ yescrypt, $2b$ bcrypt...: whatever the C
+# library supports), "CRYPT:" + a DES crypt hash or "MD5:salt:hash".
+# Returns 0 if they match, -1 if not, -2 if $pwd is not a known format
+# (a locked account, for example).
 sub pwd_check($$) {
   my($password,$pwd) = @_;
   my($salt);
+
+  return -2 unless (defined $pwd);
+  $password //= '';
+
+  if ($pwd =~ /^CRYPT:(\$[0-9a-z]+\$\S+)\z/) {
+    my $hash = $1;
+    my $h = crypt($password,$hash);
+    return -1 unless (defined $h && $h eq $hash);
+    return 0;
+  }
 
   if ($pwd =~ /^CRYPT:(\S{2})(\S{11})$/) {
     $salt=$1;
@@ -844,7 +914,6 @@ sub pwd_check($$) {
     return 0;
   }
 
-  $salt=$1;
   if ($pwd =~ /^MD5:(\S+):(\S+)$/) {
     $salt=$1;
     return -1 if (pwd_crypt_md5($password,$salt) ne $pwd);
@@ -852,6 +921,78 @@ sub pwd_check($$) {
   }
 
   return -2;
+}
+
+# pwd_pad_time($password,$pwd,$mode[,$elapsed])
+#
+# After a failed check of $password against the stored hash $pwd (undef
+# for an unknown user), spends about the time a check of a hash of
+# pwd_make($mode) takes, so the answer time does not tell whether the user
+# exists or how old its hash is. In mode 2: the full time of SHA-512 crypt
+# with PWD_SHA512_ROUNDS rounds for no hash, a locked account or a cheap
+# old hash, the missing rounds for SHA-512 crypt with fewer rounds, nothing
+# for a current hash. For another modular crypt method (yescrypt, bcrypt...,
+# whose cost is not known here) $elapsed, the seconds the failed check
+# took, is compared with the time of a current hash (estimated from a
+# short SHA-512 crypt) and the rest is spent. In the weak modes 0 and 1:
+# one hash of that mode for no hash or a locked account.
+sub pwd_pad_time($$$;$) {
+  my($password,$pwd,$mode,$elapsed) = @_;
+  my $rounds = PWD_SHA512_ROUNDS;
+
+  $mode //= 2;
+  $password //= '';
+  if ($mode eq '0' || $mode eq '1') {
+    pwd_make($password,$mode)
+      unless (defined $pwd && $pwd =~ /^(CRYPT|MD5):/);
+    return;
+  }
+  if (defined $pwd && $pwd =~ /^CRYPT:\$6\$(?:rounds=(\d+)\$)?/) {
+    my $r = $1 // 5000;
+    return if ($r >= $rounds);
+    $rounds -= $r;
+  }
+  elsif (defined $pwd && $pwd =~ /^CRYPT:\$[0-9a-z]+\$/ &&
+	 !pwd_needs_rehash($pwd,2)) {
+    return unless (defined $elapsed && $elapsed >= 0);
+    my $sample = 10000;
+    my $t0 = Time::HiRes::time();
+    pwd_crypt_sha512($password,'0123456789abcdef',$sample);
+    my $t = Time::HiRes::time() - $t0;
+    return unless ($t > 0);
+    my $full = $t * $rounds / $sample;
+    return if ($elapsed + $t >= $full);
+    $rounds = int($rounds * (1 - ($elapsed + $t) / $full));
+    return if ($rounds < 1000);
+  }
+  $rounds = 1000 if ($rounds < 1000);
+  pwd_crypt_sha512($password,'0123456789abcdef',$rounds);
+}
+
+# pwd_needs_rehash($pwd,$mode)
+#
+# Returns 1 if the stored hash $pwd is weaker than what pwd_make($mode)
+# makes now (MD5, DES, MD5 crypt, SHA-256 crypt, or SHA-512 crypt with
+# fewer than PWD_SHA512_ROUNDS rounds), so it should be replaced after a
+# successful login; 0 otherwise (also for other modular crypt methods such
+# as yescrypt or bcrypt). Modes 0 and 1 (weak methods chosen in the
+# configuration) never ask for a new hash.
+sub pwd_needs_rehash($$) {
+  my($pwd,$mode) = @_;
+
+  $mode //= 2;
+  return 0 if ($mode eq '0' || $mode eq '1');
+  return 0 unless (defined $pwd);
+  return 1 if ($pwd =~ /^MD5:\S+:\S+$/);
+  return 1 if ($pwd =~ /^CRYPT:\$(1|md5|5)\$/);
+  if ($pwd =~ /^CRYPT:\$6\$/) {
+    return 0 if ($pwd =~ /^CRYPT:\$6\$rounds=(\d+)\$/ &&
+		 $1 >= PWD_SHA512_ROUNDS);
+    return 1;
+  }
+  return 0 if ($pwd =~ /^CRYPT:\$/);
+  return 1 if ($pwd =~ /^CRYPT:\S{13}$/);
+  return 0;
 }
 
 # pwd_external_check($cmd,$user,$password)
