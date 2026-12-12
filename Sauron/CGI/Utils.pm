@@ -6,17 +6,19 @@
 #
 package Sauron::CGI::Utils;
 require Exporter;
-use CGI qw/:standard *table -utf8/;
-use Digest::MD5;
+use CGI qw/:standard *table/;
+use Sauron::DB;
 use Sauron::CGIutil;
 use Sauron::BackEnd;
 use Sauron::Util;
 use Sauron::Sauron;
 use Sauron::SetupIO;
+use HTML::Entities;
+use Digest::SHA ();
 use strict;
 use vars qw($VERSION @ISA @EXPORT);
 use Sys::Syslog qw(:DEFAULT setlogsock);
-Sys::Syslog::setlogsock('unix');
+eval { local $SIG{__WARN__} = sub {}; Sys::Syslog::setlogsock('unix') };
 use open ':locale';
 
 $VERSION = '$Id:$ ';
@@ -26,6 +28,14 @@ $VERSION = '$Id:$ ';
 	     chk_perms
 	     check_perms
 	     make_cookie
+	     session_cookie
+	     login_forward_params
+	     csrf_set_session
+	     csrf_token
+	     csrf_link
+	     csrf_check
+	     navigation_request
+	     csrf_drop_form_params
 	     add_default_zones
 	     run_ping_sweep
 	     add_magic
@@ -49,8 +59,8 @@ our %host_types;
 %boolean_enum = (f=>'No',t=>'Yes');
 %host_types=(0=>'Any type',1=>'Host',2=>'Delegation',3=>'Plain MX',
 	     4=>'Alias',5=>'Printer',6=>'Glue',7=>'AREC Alias',
-	     8=>'SRV',9=>'DHCP',10=>'Zone',11=>'SSHFP',
-             12=>'TLSA',13=>'TXT',
+       8=>'SRV',9=>'DHCP',10=>'Zone',11=>'SSHFP',
+       12=>'TLSA',13=>'TXT',14=>'NAPTR',15=>'CAA',
 	     101=>'Host reservation');
 
 
@@ -166,6 +176,13 @@ use Data::Dumper;
     alert1("You are not authorized to modify this group") unless ($quiet);
     return 1;
   }
+  elsif ($type eq 'hostflag') {
+    # Record type privilege flags extend RW users, RWX on the zone
+    # allows all record types.
+    return 0 unless (chk_perms($state,'zone','RWX',1));
+    return chk_perms($state,'zone','RW',$quiet) ||
+           chk_perms($state,'flags',$rule,$quiet);
+  }
   elsif ($type eq 'flags') {
     return 0 if ($perms{flags}->{$rule});
     alert1("You are not authorized to add/modify: $rule") unless ($quiet);
@@ -185,23 +202,203 @@ sub check_perms {
   return chk_perms(\%main::state,$type,$rule,$quiet);
 }
 
+# login_forward_params()
+#
+# Returns hidden() fields for the request parameters that the login form
+# (and the "Continue" button shown after a successful login) may pass on,
+# so a link to a page in Sauron still leads there after logging in.
+# Only navigation parameters are forwarded: menu, sub, type, sort,
+# selected_zone, numeric record ids (id, *_id, session_sid, server_list),
+# user_id (a username, see the Users plugin), lang (lab plugin), the zone
+# list filter, the "Go to" buttons (foobar, list) and the read-only search and
+# paging parameters of the browse and history pages. selected_zone and
+# server_list switch the selected zone/server, as a link in the web UI does;
+# they do not change data. Anything else in the request (form fields,
+# *_confirm buttons...) is dropped, so a crafted login link cannot fill in
+# and submit a form with the session of the user who logs in. The few sub=
+# values that change data or run a command on a plain GET (AddDefaults,
+# save, clear, Disable, Ping Sweep) are dropped too. (A search,
+# bh_submit, is kept: it only saves the search in the session.)
+# The same list decides which requests need the form token (csrf_check()):
+# a request with anything else is a form submission.
+my %login_no_forward_sub = map { $_ => 1 }
+  ('AddDefaults', 'save', 'clear', 'Disable', 'Ping Sweep');
+
+# _navigation_param($arg,$val) -> 1 if the parameter is a navigation
+# parameter (see above), 0 if not
+sub _navigation_param($$) {
+  my($arg,$val) = @_;
+
+  return 0 unless (defined $val);
+  if ($arg =~ /\A(menu|sub|type|sort)\z/) {
+    return 0 unless ($val =~ /\A[A-Za-z0-9_ ]{1,40}\z/);
+    return 0 if ($arg eq 'sub' && $login_no_forward_sub{$val});
+  }
+  elsif ($arg =~ /\A(bh_[a-z_]+|lastsearch|history_[a-z]+)\z/) {
+    return 0 if ($arg =~ /_(confirm|cancel)\z/);
+    return 0 unless ($val =~ /\A[^\x00-\x1f\x7f]{0,255}\z/);
+  }
+  elsif ($arg eq 'selected_zone') {
+    # '/' for RFC 2317 classless reverse zones (0/25.1.168.192.in-addr.arpa)
+    return 0 unless ($val =~ /\A[A-Za-z0-9_.\/\-]{1,255}\z/);
+  }
+  elsif ($arg =~ /\A(select_filter|filter|foobar|list)\z/) {
+    # zone list filter (Zones), "Go to"/"Show" buttons of GET forms whose
+    # other fields are navigation (foobar), net list selection (list)
+    return 0 unless ($val =~ /\A[^\x00-\x1f\x7f]{0,255}\z/);
+  }
+  elsif ($arg eq 'lang') {
+    # language of the lab plugin page
+    return 0 unless ($val =~ /\A[a-z]{2}\z/);
+  }
+  elsif ($arg eq 'user_id') {
+    # a username (Login: show_user_info), as adduser allows them; the
+    # login form refuses names over 255 characters
+    return 0 unless ($val =~ /\A[A-Za-z0-9\-.\@]{1,255}\z/);
+  }
+  elsif ($arg =~ /\A(([a-z]+_)*id|session_sid|server_list)\z/) {
+    return 0 unless ($val =~ /\A\d{1,10}\z/);
+  }
+  else {
+    return 0;
+  }
+  return 1;
+}
+
+sub login_forward_params() {
+  my($arg,$val,$out);
+
+  $out='';
+  foreach $arg (multi_param()) {
+    $val = scalar(param($arg));
+    next unless (_navigation_param($arg,$val));
+    $out .= hidden(-name=>$arg,-value=>$val,-override=>1);
+  }
+  return $out;
+}
+
+# CSRF protection (svamberg/sauron#40)
+#
+# A request that carries anything but navigation parameters (a submitted
+# form, a *_confirm button, a sub= value that acts at once) must carry
+# the form token of the session: csrf_token, a hash of the session id. A
+# page of another site can neither read the session cookie (HttpOnly) nor
+# the token, so it cannot make the browser submit a Sauron form.
+# Not covered: /logout and /login (path, no parameters) and switching the
+# selected server/zone (selected_zone, server_list) are navigation and
+# can be triggered by a link of another site; a GET form puts the token
+# in the URL (the page sets Referrer-Policy: same-origin).
+# Every form gets the token as a hidden field: end_form() of CGI.pm asks
+# the CGI object for its extra hidden fields (get_fields()), which is
+# extended here once.
+my $csrf_token;
+my $csrf_installed;
+
+# csrf_set_session($session_id) -> token
+# Sets the token of the session (undef: no token) for csrf_check() and
+# for the forms printed from now on.
+sub csrf_set_session($) {
+  my($sid) = @_;
+
+  $csrf_token = ($sid ? Digest::SHA::sha256_hex("sauron-csrf:$sid") : undef);
+  unless ($csrf_installed++) {
+    my $get_fields = \&CGI::get_fields;
+    no warnings 'redefine';
+    *CGI::get_fields = sub {
+      my $self = shift;
+      my @fields = $get_fields->($self, @_);
+      push @fields, $self->CGI::hidden(-name=>'csrf_token',
+				       -default=>$csrf_token, -override=>1)
+	if (defined $csrf_token);
+      return @fields;
+    };
+  }
+  return $csrf_token;
+}
+
+# csrf_token() -> token of the current session, undef if there is none
+sub csrf_token() {
+  return $csrf_token;
+}
+
+# csrf_link($query) -> $query, with the form token added when it has more
+# than navigation parameters (a link to sub=save and the like)
+sub csrf_link($) {
+  my($query) = @_;
+
+  foreach my $pair (split(/&/, $query // '')) {
+    next unless (length($pair));
+    my($k,$v) = map { CGI::unescape($_) } split(/=/, $pair, 2);
+    unless (_navigation_param($k, $v // '')) {
+      return $query . (defined $csrf_token ? "&csrf_token=$csrf_token" : '');
+    }
+  }
+  return $query;
+}
+
+# navigation_request() -> 1 if the request has only navigation
+# parameters (and the token), 0 if not
+sub navigation_request() {
+  foreach my $arg (multi_param()) {
+    next if ($arg eq 'csrf_token');
+    my @vals = multi_param($arg);
+    return 0 if (@vals != 1);
+    return 0 unless (_navigation_param($arg,$vals[0]));
+  }
+  return 1;
+}
+
+# csrf_drop_form_params()
+# Removes every parameter but the navigation ones from the request, so a
+# refused request is served as the page it navigates to.
+sub csrf_drop_form_params() {
+  foreach my $arg (multi_param()) {
+    my @vals = multi_param($arg);
+    Delete($arg) unless (@vals == 1 && _navigation_param($arg,$vals[0]));
+  }
+}
+
+# csrf_check() -> 1 if the request may be served as it is: it has only
+# navigation parameters or the right token; 0 if not
+sub csrf_check() {
+  return 1 if (navigation_request());
+  my $t = param('csrf_token');
+  return 0 unless (defined $csrf_token && defined $t && !ref($t));
+  # a token is 64 hex digits; anything else (also wide characters from
+  # decoded UTF-8 input, which sha256_hex() dies on) is refused here
+  return 0 unless ($t =~ /\A[0-9a-f]{64}\z/);
+  # compare hashes: the time taken does not tell how much of $t is right
+  return (Digest::SHA::sha256_hex($t) eq Digest::SHA::sha256_hex($csrf_token)
+	  ? 1 : 0);
+}
+
+# session_cookie($path,$value,$expires)
+#
+# Builds the session cookie with the attributes every session cookie needs:
+# HttpOnly (no access from JavaScript), SameSite=Lax (not sent with
+# cross-site POST requests) and Secure when SAURON_SECURE_COOKIES is set.
+sub session_cookie($$$) {
+  my($path,$value,$expires) = @_;
+
+  return cookie(-name=>"sauron-$main::SERVER_ID",-expires=>$expires,
+		-value=>$value,-path=>$path,
+		-httponly=>1,-samesite=>'Lax',
+		-secure=>($main::SAURON_SECURE_COOKIES ? 1 :0));
+}
+
 sub make_cookie($$) {
   my($path,$ref) = @_;
 
-  my($val,$ctx,%state);
+  my($val,%state);
   my $remote_addr = $ENV{'REMOTE_ADDR'};
 
-  $val=rand 100000;
-
-  $ctx=new Digest::MD5;
-  $ctx->add($val);
-  $ctx->add($$);
-  $ctx->add(time);
-  $ctx->add(rand 1000000);
-  $val=$ctx->hexdigest;
-
-  my $tab = cookie(-name=>"sauronSessionId"); # ****
-  if ($tab =~ /^\d{6,10}$/) { $val = substr($tab . $val, 0, 32); } # ****
+  # session id: 128 random bits from the kernel CSPRNG (utmp.cookie is
+  # CHAR(32)); the client has no say in any part of it
+  $val = random_hex(16);
+  unless ($val) {
+    logmsg("err","cannot read /dev/urandom for a session id");
+    html_error("Cannot create session");
+  }
 
   undef %state;
   $state{auth}='no';
@@ -209,10 +406,9 @@ sub make_cookie($$) {
   $state{addr}=($remote_addr ? $remote_addr : '0.0.0.0');
   save_state($val,\%state);
   $$ref=$val;
-  return cookie(-name=>"sauron-$main::SERVER_ID",-expires=>'+7d',
-		-value=>$val,-path=>$path,
-		-secure=>($main::SAURON_SECURE_COOKIES ? 1 :0));
+  return session_cookie($path,$val,'+7d');
 }
+
 
 
 
@@ -375,39 +571,40 @@ sub edit_magic($$$$$$$) {
   my $selfurl = script_name() . path_info();
 
   if (($id eq '') || ($id < 1)) {
-    print h2("$name id not specified!");
+    alert1("$name id not specified.");
     return -1;
   }
 
   if (param($prefix . '_cancel') ne '') {
-    print h2("No changes made to $name record.");
+    warning1("No changes made to $name record.");
     return 2;
   }
 
   if (param($prefix . '_submit') ne '') {
     if(&$get_func($id,\%h) < 0) {
-      print h2("Cannot find $name record anymore! ($id)");
+      alert1("Cannot find $name record anymore! ($id).");
       return -2;
     }
     unless (($res=form_check_form($prefix,\%h,$form))) {
       $res=&$update_func(\%h);
       if ($res < 0) {
-	print "<FONT color=\"red\">",h1("$name record update failed! ($res)"),
-	      "</FONT>";
+        my $dbmsg = db_lasterrormsg();
+        my $detail = ($dbmsg && $dbmsg ne '') ? $dbmsg : "result code=$res";
+        alert1("$name record update failed: $detail");
       } else {
-	print h2("$name record successfully updated");
+	success1("$name record successfully updated");
 	#&$get_func($id,\%h);
 	#display_form(\%h,$form);
 	return 1;
       }
     } else {
-      print "<FONT color=\"red\">",h2("Invalid data in form!"),"</FONT>";
+      alert1("Invalid data in form!");
     }
   }
 
   unless (param($prefix . '_re_edit') eq '1') {
     if (&$get_func($id,\%h)) {
-      print h2("Cannot get $name record (id=$id)!");
+      alert1("Cannot get $name record (id=$id).");
       return -3;
     }
   }
@@ -429,7 +626,7 @@ sub add_magic($$$$$$) {
   my $selfurl = script_name() . path_info();
 
   if (param($prefix . '_cancel')) {
-    print h2("$name record not created!");
+    alert1("$name record not created.");
     return -1;
   }
 
@@ -437,14 +634,15 @@ sub add_magic($$$$$$) {
     unless (($res=form_check_form($prefix,$data,$form))) {
       $res=&$add_func($data);
       if ($res < 0) {
-	print "<FONT color=\"red\">",h1("Adding $name record failed! ($res)"),
-	      "</FONT>";
+        my $dbmsg = db_lasterrormsg();
+        my $detail = ($dbmsg && $dbmsg ne '') ? $dbmsg : "result code=$res";
+        alert1("Adding $name record failed: $detail");
       } else {
-	print h3("$name record successfully added");
+	success1("$name record successfully added");
 	return $res;
       }
     } else {
-      print "<FONT color=\"red\">",h2("Invalid data in form!"),"</FONT>";
+      alert1("Invalid data in form!");
     }
   }
 
@@ -457,52 +655,60 @@ sub add_magic($$$$$$) {
   return 0;
 }
 
-sub delete_magic($$$$$$$) {
-  my($prefix,$name,$menu,$form,$get_func,$del_func,$id) = @_;
+sub delete_magic($$$$$$$;$) {
+  my($prefix,$name,$menu,$form,$get_func,$del_func,$id,$error_func) = @_;
   my(%h,$res);
   my $selfurl = script_name() . path_info();
 
   if (($id eq '') || ($id < 1)) {
-    print h2("$name id not specified!");
+    alert1("$name id not specified.");
     return -1;
   }
 
   if (param($prefix . '_cancel') ne '') {
-    print h2("$name record not deleted.");
+    alert1("$name record not deleted.");
     return 2;
   }
 
   if (param($prefix . '_confirm') ne '') {
     if(&$get_func($id,\%h) < 0) {
-      print h2("Cannot find $name record anymore! ($id)");
+      alert1("Cannot find $name record anymore! ($id).");
       return -2;
     }
 
     $res=&$del_func($id);
     if ($res < 0) {
-      print "<FONT color=\"red\">",h1("$name record delete failed!"),
-      "<br>result code=$res</FONT>";
+      my $detail;
+      if ($error_func) {
+        my $msg = &$error_func($res);
+        $detail = $msg if (defined $msg && $msg ne '');
+      }
+      unless (defined $detail) {
+        my $dbmsg = db_lasterrormsg();
+        $detail = ($dbmsg && $dbmsg ne '') ? $dbmsg : "result code=$res";
+      }
+      alert1("$name record delete failed: $detail");
       return -10;
     } else {
-      print h2("$name record successfully deleted");
+      success1("$name record successfully deleted");
       return 1;
     }
   }
 
 
   if (&$get_func($id,\%h)) {
-    print h2("Cannot get $name record (id=$id)!");
+    alert1("Cannot get $name record (id=$id).");
     return -3;
   }
 
-  print h2("Delete $name:"),p,
-          start_form(-method=>'POST',-action=>$selfurl),
+  print h2("Delete $name:");
+  display_form(\%h,$form);
+  print start_form(-method=>'POST',-action=>$selfurl),
           hidden('menu',$menu),hidden('sub','Delete'),
           hidden('select_ip', scalar(param('select_ip'))),
           hidden($prefix . "_id",$id);
   print submit(-name=>$prefix . '_confirm',-value=>'Delete'),"  ",
         submit(-name=>$prefix . '_cancel',-value=>'Cancel'),end_form;
-  display_form(\%h,$form);
   return 0;
 }
 

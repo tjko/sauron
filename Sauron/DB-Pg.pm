@@ -1,5 +1,9 @@
 # Sauron::DB.pm  -- Sauron database interface routines using Pg.pm module
 #
+# DEPRECATED: This module is deprecated as of Sauron 0.9.0
+# Use Sauron::DB-DBI.pm (DBI/DBD::Pg) instead.
+# Support for this module will be removed in a future version.
+#
 # $Id$
 #
 package Sauron::DB;
@@ -7,8 +11,13 @@ require Exporter;
 use Time::Local;
 use Pg;
 use Sauron::Util;
+use File::Basename;
+use Sys::Syslog qw(:DEFAULT setlogsock);
+eval { local $SIG{__WARN__} = sub {}; Sys::Syslog::setlogsock('unix') };
 use strict;
 use vars qw($VERSION @ISA @EXPORT);
+
+my $deprecation_warning_sent = 0;
 
 $VERSION = '$Id$ ';
 
@@ -73,6 +82,15 @@ sub db_connect2() {
   my $dsn = ($main::DB_DSN ? $main::DB_DSN : '');
   $dsn .= " user=$main::DB_USER" if ($main::DB_USER);
   $dsn .= " password=$main::DB_PASSWORD" if ($main::DB_PASSWORD);
+
+  # Log deprecation warning (only once per process)
+  unless ($deprecation_warning_sent) {
+    my $filename = File::Basename::basename($0);
+    Sys::Syslog::openlog($filename, "cons,pid", "debug");
+    Sys::Syslog::syslog("warning", "DEPRECATED: Sauron::DB-Pg.pm is deprecated since Sauron 0.9.0. Please migrate to DB-DBI.pm (DBI/DBD::Pg backend). Set --with-DBI in configure or use 'ln -sf DB-DBI.pm Sauron/DB.pm' to switch backends. Support for this module will be removed in a future version.");
+    Sys::Syslog::closelog();
+    $deprecation_warning_sent = 1;
+  }
 
   $db_connection_handle = Pg::connectdb($dsn);
   if ($db_connection_handle->status != PGRES_CONNECTION_OK) {
@@ -144,15 +162,25 @@ sub db_query($$;@) {
 
   undef @{$aref};
 
-  if ($result = $db_connection_handle->exec($sqlstr)) {
-    if (($status = $result->resultStatus) == 2) {
-      for $i (0..$result->ntuples - 1) {
-	for $j (0..$result->nfields - 1) {
-	  $$aref[$i][$j] = $result->getvalue($i,$j);
-	}
+  # Returns 0 on success, -1 if the query could not be sent, -2 if it
+  # failed (as DB-DBI.pm: prepare/execute); the rows are left empty.
+  unless ($result = $db_connection_handle->exec($sqlstr)) {
+    $db_last_error_msg = $db_connection_handle->errorMessage;
+    return -1;
+  }
+  $status = $result->resultStatus;
+  if ($status != PGRES_TUPLES_OK && $status != PGRES_COMMAND_OK) {
+    $db_last_error_msg = $db_connection_handle->errorMessage;
+    return -2;
+  }
+  if ($status == PGRES_TUPLES_OK) {
+    for $i (0..$result->ntuples - 1) {
+      for $j (0..$result->nfields - 1) {
+	$$aref[$i][$j] = $result->getvalue($i,$j);
       }
     }
   }
+  return 0;
 }
 
 
@@ -222,9 +250,11 @@ sub db_encode_str($) {
   my($str) = @_;
 
   return "NULL" if ($str eq '');
+  # As DB-DBI.pm: '' for a quote, and an E'' literal when there are
+  # backslashes (with standard_conforming_strings on, \' does not escape).
   $str =~ s/\\/\\\\/g;
-  $str =~ s/\'/\\\'/g;
-  return "'" . $str . "'";
+  $str =~ s/\'/\'\'/g;
+  return ($str =~ /\\/ ? 'e' : '') . "'" . $str . "'";
 }
 
 

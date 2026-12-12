@@ -53,8 +53,8 @@ unless ($opt_user) {
   $i=1;
 }
 fatal("Invalid username '$opt_user'!")
-  unless ($opt_user =~ /^[a-z0-9\-\.@]{1,321}$/);
-fatal("User allready exists!") unless (get_user($opt_user,\%user));
+  unless ($opt_user =~ /^[a-z0-9\-\.@]+$/);
+fatal("User already exists!") unless (get_user($opt_user,\%user));
 undef %user;
 
 unless ($opt_passwd) {
@@ -87,6 +87,8 @@ unless ($opt_comment || ! $i) {
 $opt_superuser=($opt_superuser==1?"true":"false");
 $user = (getpwuid($<))[0];
 $pwd=pwd_make($opt_passwd,$SAURON_PWD_MODE);
+fatal("Cannot encrypt the password (SAURON_PWD_MODE=$SAURON_PWD_MODE)!")
+  unless (defined $pwd);
 
 unless ($opt_expiration || ! $i ) {
   print "Account expiration date (dd-mm-yyyy, +<n>d, +<n>y) [none]: ";

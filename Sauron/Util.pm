@@ -9,13 +9,18 @@ require Exporter;
 use Sauron::SetupIO;
 use Time::Local 'timelocal_nocheck';
 use Digest::MD5;
+use Time::HiRes ();
+use File::Basename ();
+use File::Spec;
+use Cwd ();
+use Crypt::Cipher::RC5;
 # use Net::Netmask;
 use POSIX qw(strftime);
 use Net::IP qw(:PROC);
 use strict;
 use vars qw($VERSION @ISA @EXPORT);
 use Sys::Syslog qw(:DEFAULT setlogsock);
-Sys::Syslog::setlogsock('unix');
+eval { local $SIG{__WARN__} = sub {}; Sys::Syslog::setlogsock('unix') };
 use open ':locale';
 
 sub write2log{
@@ -37,6 +42,10 @@ $VERSION = '$Id:$ ';
 	     valid_domainname
              valid_hex
 	     valid_texthandle
+	     valid_tsig_keyname
+	     valid_tls_protocols
+	     valid_tls_ciphers
+	     valid_tls_hostname
              cidrok
              cidr4ok
              cidr6ok
@@ -63,9 +72,13 @@ $VERSION = '$Id:$ ';
 	     add_origin
 	     pwd_crypt_md5
 	     pwd_crypt_unix
+	     pwd_crypt_sha512
+	     pwd_needs_rehash
+	     pwd_pad_time
 	     pwd_make
 	     pwd_check
 	     pwd_external_check
+	     random_hex
 	     fatal
 	     error
 	     show_hash
@@ -83,6 +96,8 @@ $VERSION = '$Id:$ ';
          is_iaid
          trim
          dhcpduid
+	     tsig_secret_encrypt
+	     tsig_secret_decrypt
 	    );
 
 sub valid_base64($) {
@@ -208,6 +223,81 @@ sub valid_texthandle($) {
   return ($str =~ /^[a-zA-Z0-9_\-]+$/ ? 1 : 0);
 }
 
+# Validate TSIG key name according to RFC8945.
+# TSIG key name is a DNS domain name (relative or FQDN), e.g. <id>.<fqdn>
+# Allowed characters: alphanumeric, hyphens, dots, underscores
+# - Labels (parts between dots) must start with alphanumeric
+# - No consecutive dots
+# - Trailing dot is allowed (FQDN notation)
+sub valid_tsig_keyname($) {
+  my($str) = @_;
+  
+  return 0 unless (defined $str && $str ne '');
+  return 0 if ($str =~ /^\./);                   # cannot start with dot
+  return 0 if ($str =~ /\.\./);                  # no consecutive dots
+  
+  # Strip trailing dot if present (FQDN notation)
+  $str =~ s/\.$//;
+  return 0 if ($str eq '');                      # was just a single dot
+  
+  # Check each label (part between dots)
+  my @labels = split(/\./, $str);
+  for my $label (@labels) {
+    return 0 if ($label eq '');                  # empty label
+    return 0 unless ($label =~ /^[a-zA-Z0-9_\-]+$/);  # valid chars only
+    return 0 unless ($label =~ /^[a-zA-Z0-9]/);  # must start with alphanumeric
+    return 0 if ($label =~ /-$/);                # cannot end with hyphen
+  }
+  
+  return 1;
+}
+
+# Validate a TLS protocols list for a BIND tls{} block: space or comma
+# separated TLSv1.2 / TLSv1.3 (the only versions BIND accepts), no duplicates.
+sub valid_tls_protocols($) {
+  my($str) = @_;
+  my(%seen);
+
+  return 0 unless (defined $str && $str =~ /\S/);
+  for my $p (split(/[\s,]+/, $str)) {
+    next if ($p eq '');
+    return 0 unless ($p eq 'TLSv1.2' || $p eq 'TLSv1.3');
+    return 0 if ($seen{$p}++);
+  }
+  return 1;
+}
+
+# Validate a TLS remote-hostname (name expected in the peer certificate):
+# a fully qualified host name with at least two labels, written without
+# the trailing dot (certificate names do not carry it).
+sub valid_tls_hostname($) {
+  my($str) = @_;
+
+  return 0 unless (defined $str && $str =~ /^[A-Za-z0-9\-]+(\.[A-Za-z0-9\-]+)+\z/);
+  return 0 if ($str =~ /(^|\.)-|-(\.|$)/);
+  return (valid_domainname($str) ? 1 : 0);
+}
+
+# Validate an OpenSSL cipher list (BIND tls{} `ciphers`, TLSv1.2 and older).
+# Returns 1 if valid, 0 if invalid, and -1 if the list could only be checked
+# for allowed characters because Net::SSLeay is not installed.
+# Uses SSL_CTX_set_cipher_list() the same way named-checkconf does, so a list
+# that matches no cipher at all (e.g. "crc8" or only TLSv1.3 suites) fails.
+sub valid_tls_ciphers($) {
+  my($str) = @_;
+
+  return 0 unless (defined $str && $str =~ /^[A-Za-z0-9_!+\-:@=.,]+\z/);
+  return -1 unless (eval { require Net::SSLeay; 1 });
+
+  Net::SSLeay::load_error_strings();
+  Net::SSLeay::library_init();
+  my $ctx = Net::SSLeay::CTX_new();
+  return -1 unless ($ctx);
+  my $ok = Net::SSLeay::CTX_set_cipher_list($ctx, $str);
+  Net::SSLeay::CTX_free($ctx);
+  return ($ok ? 1 : 0);
+}
+
 # Change an URL to a link, not showing "http(s)://", possible parameters and fragment identifier.
 # Text not containing an URL or already having an anchor will not be affected.
 # Links will open in new target windows / tabs. TVu
@@ -225,8 +315,10 @@ sub url2link($) {
 # Does not test if masked portion is actually all zeros,
 # nor are private/reserved addresses checked.
 sub cidr4ok($) {
-    local ($_) = @_;
-    /^((25[0-5]|2[0-4]\d|[01]?\d{1,2})\.){0,3}(25[0-5]|2[0-4]\d|[01]?\d{1,2})(\/([012]?\d|3[012]))?$/;
+    my ($addr) = @_;
+
+    my $ip = NetAddr::IP->new($addr) or return 0;
+    return $ip->bits == 32 ? 1 : 0; # only IPv4 address is allowed
 }
 
 # Verify IPv6 CIDR is formally correct.
@@ -239,17 +331,13 @@ sub cidr4ok($) {
 # Mixed IPv6-IPv4 notation x:x:x:x:x:x:d.d.d.d is not allowed.
 # Netmask, if present, must be a multiple of 4.
 sub cidr6ok($) {
-    local ($_) = @_;
+    my ($addr) = @_;
 
-#   if (/\/(\d{1,3})$/) { return 0 if ($1 % 4); }
-    if (/\/(\d{1,3})$/ && $1 % 4) { return 0; }
-    s/\/([01]?\d{1,2}|12[0-8])$//;
-    return /^([\dA-F]{1,4}:){7}[\dA-F]{1,4}$/i if !/::/;
-    # Compression (::) is handled by converting :: to single 0
-    # - not complete decompression but for purposes of validity testing
-    # it is sufficient.
-    s/^::$/0:0/ || s/::$/:0/ || s/^::/0:/ || s/::/:0:/;
-    /^([\dA-F]{1,4}:){1,7}[\dA-F]{1,4}$/i;
+    # NetAddr::IP returns object or undef (invalid address)
+    my $ip = NetAddr::IP->new($addr) or return 0;
+    return 0 unless $ip->bits == 128; # only IPv6 address is allowed
+    return 0 if $ip->masklen % 4;  # mask must be a multiple of 4
+    return 1;
 }
 
 # Verify mixed IPv6-IPv4 CIDR:
@@ -257,14 +345,16 @@ sub cidr6ok($) {
 # compression within IPv6 part is allowed, e.g., x::x:d.d.d.d
 # Netmask, if present, must be a multiple of 4.
 sub cidr64ok($) {
-    local ($_) = @_;
+    my ($addr) = @_;
 
-#   if (/\/(\d{1,3})$/) { return 0 if ($1 % 4); }
-    if (/\/(\d{1,3})$/ && $1 % 4) { return 0; }
-    s/\/([01]?\d{1,2}|12[0-8])$//;
-    return /^([\dA-F]{1,4}:){5}[\dA-F]{1,4}:((25[0-5]|2[0-4]\d|[01]?\d{1,2})\.){3}(25[0-5]|2[0-4]\d|[01]?\d{1,2})$/i if !/::/;
-    s/^::$/0:0/ || s/::$/:0/ || s/^::/0:/ || s/::/:0:/;
-    /^([\dA-F]{1,4}:){1,5}[\dA-F]{1,4}:((25[0-5]|2[0-4]\d|[01]?\d{1,2})\.){3}(25[0-5]|2[0-4]\d|[01]?\d{1,2})$/i if !/::/;
+    my $ip = NetAddr::IP->new($addr) or return 0;
+    return 0 unless $ip->bits == 128; # only IPv6 address is allowed
+    return 0 if $ip->masklen % 4; # mask must be a multiple of 4
+
+    # We will check that the original string ends with a classic IPv4 notation.
+    # NetAddr::IP can already parse the IPv4 part, but we need to
+    # verify that the user has actually entered the form "xxx.xxx.xxx.xxx".
+    return ($addr =~ /(?:\d{1,3}\.){3}\d{1,3}$/) ? 1 : 0;
 }
 
 # Verify CIDR is correct, either IPv4 or IPv6 (including mixed).
@@ -506,7 +596,8 @@ sub cidr2arpa($) {
         }
 # This takes the zone above if it's not exactly on a nibble.
         my $first_nibble_index = $len ? 32 - (int($len / 4)) : 0;
-        return join '.', @result[ $first_nibble_index .. $#result ], 'ip6', 'arpa.';
+        # no trailing dot, same as for IPv4 (callers add it where needed)
+        return join '.', @result[ $first_nibble_index .. $#result ], 'ip6', 'arpa';
     }
 
 # This didn't work correctly in this context.
@@ -697,6 +788,28 @@ sub add_origin($$) {
 }
 
 
+# number of SHA-512 crypt rounds for new password hashes (mode 2); a stored
+# hash with fewer rounds is replaced at the next successful login
+use constant PWD_SHA512_ROUNDS => 300000;
+
+# pwd_salt($len)
+#
+# Returns $len random characters of the crypt salt alphabet [./0-9A-Za-z]
+# taken from /dev/urandom, or undef if /dev/urandom cannot be read.
+sub pwd_salt($) {
+  my($len) = @_;
+  # the salt alphabet of crypt(3): 64 characters. Each random byte picks
+  # one character as byte % 64; the length must divide 256, or some
+  # characters would be more likely than others
+  my $smap = './0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz';
+  my $n = length($smap);
+  return undef if (256 % $n);
+
+  my $hex = random_hex($len);
+  return undef unless (defined $hex && length($hex) == 2*$len);
+  return join('', map { substr($smap, $_ % $n, 1) } unpack('C*', pack('H*', $hex)));
+}
+
 # encrypts given password using salt... (MD5 based)
 sub pwd_crypt_md5($$) {
   my($password,$salt) = @_;
@@ -713,43 +826,87 @@ sub pwd_crypt_unix($$) {
   return "CRYPT:" . crypt($password,$salt);
 }
 
+# pwd_crypt_sha512($password,$salt,$rounds)
+#
+# Returns "CRYPT:$6$rounds=<rounds>$<salt>$<hash>" (SHA-512 crypt of the C
+# library), or undef if crypt() does not support SHA-512 or $salt is invalid.
+sub pwd_crypt_sha512($$$) {
+  my($password,$salt,$rounds) = @_;
 
-# encrypts given password
+  return undef unless (defined $salt && $salt =~ /^[.\/0-9A-Za-z]{1,16}\z/ &&
+		       defined $rounds && $rounds =~ /^\d+\z/);
+  my $h = crypt($password, '$6$rounds=' . $rounds . '$' . $salt . '$');
+  return undef unless (defined $h && $h =~ /^\$6\$rounds=\d+\$[^\$]+\$[.\/0-9A-Za-z]+\z/);
+  return "CRYPT:" . $h;
+}
+
+
+# encrypts given password (MD5, weak: use only for compatibility)
 sub pwd_make_md5($) {
   my($password) = @_;
-  my($salt);
 
-  $salt=int(rand(9000000)+1000000);
+  my $salt = pwd_salt(8);
+  return undef unless (defined $salt);
   return pwd_crypt_md5($password,$salt);
 }
 
-# encrypts given password
+# encrypts given password (DES crypt, weak and only the first 8 characters
+# of the password count: use only for compatibility)
 sub pwd_make_unix($) {
   my($password) = @_;
-  my($salt,$smap,$sl,$i);
 
-  $smap = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789./';
-  $sl = length($smap);
-
-  $salt='';
-  for $i (1..2) { $salt .= substr($smap,int(rand($sl)),1); }
+  my $salt = pwd_salt(2);
+  return undef unless (defined $salt);
   return pwd_crypt_unix($password,$salt);
 }
 
-# encrypt given password using configured method
+# encrypts given password (SHA-512 crypt, PWD_SHA512_ROUNDS rounds)
+sub pwd_make_sha512($) {
+  my($password) = @_;
+
+  my $salt = pwd_salt(16);
+  return undef unless (defined $salt);
+  return pwd_crypt_sha512($password,$salt,PWD_SHA512_ROUNDS);
+}
+
+# pwd_make($password,$mode)
+#
+# Encrypts the password using the method $mode (SAURON_PWD_MODE):
+#   0 = MD5 with salt (weak, for compatibility only)
+#   1 = DES Unix crypt (weak, for compatibility only)
+#   2 or anything else = SHA-512 crypt with PWD_SHA512_ROUNDS rounds
+# Returns the string to store in users.password, or undef on error (no
+# random data, or crypt() without SHA-512 support).
 sub pwd_make($$) {
   my($password,$mode) = @_;
 
-  return pwd_make_unix($password) if ($mode == 1);
-  return pwd_make_md5($password)
+  $mode //= 2;
+  return pwd_make_md5($password) if ($mode eq '0');
+  return pwd_make_unix($password) if ($mode eq '1');
+  return pwd_make_sha512($password);
 }
 
 
-# check if passwords match (currently supports standard Unix crypt
-# passwords and our own simple md5 based passwords)
+# pwd_check($password,$pwd)
+#
+# Checks the password against the stored hash $pwd: "CRYPT:" + a modular
+# crypt hash ($6$ SHA-512, $y$ yescrypt, $2b$ bcrypt...: whatever the C
+# library supports), "CRYPT:" + a DES crypt hash or "MD5:salt:hash".
+# Returns 0 if they match, -1 if not, -2 if $pwd is not a known format
+# (a locked account, for example).
 sub pwd_check($$) {
   my($password,$pwd) = @_;
   my($salt);
+
+  return -2 unless (defined $pwd);
+  $password //= '';
+
+  if ($pwd =~ /^CRYPT:(\$[0-9a-z]+\$\S+)\z/) {
+    my $hash = $1;
+    my $h = crypt($password,$hash);
+    return -1 unless (defined $h && $h eq $hash);
+    return 0;
+  }
 
   if ($pwd =~ /^CRYPT:(\S{2})(\S{11})$/) {
     $salt=$1;
@@ -757,7 +914,6 @@ sub pwd_check($$) {
     return 0;
   }
 
-  $salt=$1;
   if ($pwd =~ /^MD5:(\S+):(\S+)$/) {
     $salt=$1;
     return -1 if (pwd_crypt_md5($password,$salt) ne $pwd);
@@ -767,35 +923,149 @@ sub pwd_check($$) {
   return -2;
 }
 
+# pwd_pad_time($password,$pwd,$mode[,$elapsed])
+#
+# After a failed check of $password against the stored hash $pwd (undef
+# for an unknown user), spends about the time a check of a hash of
+# pwd_make($mode) takes, so the answer time does not tell whether the user
+# exists or how old its hash is. In mode 2: the full time of SHA-512 crypt
+# with PWD_SHA512_ROUNDS rounds for no hash, a locked account or a cheap
+# old hash, the missing rounds for SHA-512 crypt with fewer rounds, nothing
+# for a current hash. For another modular crypt method (yescrypt, bcrypt...,
+# whose cost is not known here) $elapsed, the seconds the failed check
+# took, is compared with the time of a current hash (estimated from a
+# short SHA-512 crypt) and the rest is spent. In the weak modes 0 and 1:
+# one hash of that mode for no hash or a locked account.
+sub pwd_pad_time($$$;$) {
+  my($password,$pwd,$mode,$elapsed) = @_;
+  my $rounds = PWD_SHA512_ROUNDS;
+
+  $mode //= 2;
+  $password //= '';
+  if ($mode eq '0' || $mode eq '1') {
+    pwd_make($password,$mode)
+      unless (defined $pwd && $pwd =~ /^(CRYPT|MD5):/);
+    return;
+  }
+  if (defined $pwd && $pwd =~ /^CRYPT:\$6\$(?:rounds=(\d+)\$)?/) {
+    my $r = $1 // 5000;
+    return if ($r >= $rounds);
+    $rounds -= $r;
+  }
+  elsif (defined $pwd && $pwd =~ /^CRYPT:\$[0-9a-z]+\$/ &&
+	 !pwd_needs_rehash($pwd,2)) {
+    return unless (defined $elapsed && $elapsed >= 0);
+    my $sample = 10000;
+    my $t0 = Time::HiRes::time();
+    pwd_crypt_sha512($password,'0123456789abcdef',$sample);
+    my $t = Time::HiRes::time() - $t0;
+    return unless ($t > 0);
+    my $full = $t * $rounds / $sample;
+    return if ($elapsed + $t >= $full);
+    $rounds = int($rounds * (1 - ($elapsed + $t) / $full));
+    return if ($rounds < 1000);
+  }
+  $rounds = 1000 if ($rounds < 1000);
+  pwd_crypt_sha512($password,'0123456789abcdef',$rounds);
+}
+
+# pwd_needs_rehash($pwd,$mode)
+#
+# Returns 1 if the stored hash $pwd is weaker than what pwd_make($mode)
+# makes now (MD5, DES, MD5 crypt, SHA-256 crypt, or SHA-512 crypt with
+# fewer than PWD_SHA512_ROUNDS rounds), so it should be replaced after a
+# successful login; 0 otherwise (also for other modular crypt methods such
+# as yescrypt or bcrypt). Modes 0 and 1 (weak methods chosen in the
+# configuration) never ask for a new hash.
+sub pwd_needs_rehash($$) {
+  my($pwd,$mode) = @_;
+
+  $mode //= 2;
+  return 0 if ($mode eq '0' || $mode eq '1');
+  return 0 unless (defined $pwd);
+  return 1 if ($pwd =~ /^MD5:\S+:\S+$/);
+  return 1 if ($pwd =~ /^CRYPT:\$(1|md5|5)\$/);
+  if ($pwd =~ /^CRYPT:\$6\$/) {
+    return 0 if ($pwd =~ /^CRYPT:\$6\$rounds=(\d+)\$/ &&
+		 $1 >= PWD_SHA512_ROUNDS);
+    return 1;
+  }
+  return 0 if ($pwd =~ /^CRYPT:\$/);
+  return 1 if ($pwd =~ /^CRYPT:\S{13}$/);
+  return 0;
+}
+
+# pwd_external_check($cmd,$user,$password)
+#
+# Runs the program $cmd (a path, no arguments, no shell; a relative path is
+# taken from the current directory, as before) and writes
+# "$user $password\n" to its standard input; its output is discarded.
+# Returns the program's exit code (0 = password ok), 255 if the program was
+# killed by a signal, 127 if it cannot be executed, -1 if no process can be
+# started, 1 if $cmd is not an executable file, 2 if $user is empty or
+# contains CR/LF, 3 if $password is undefined or contains CR/LF.
+# Anything but 0 means the login is refused.
 sub pwd_external_check($$$) {
   my($cmd,$user,$password) = @_;
 
-  my($res);
+  my($res,$pipe,$pid);
 
-  return 1 unless ($cmd && -x $cmd);
+  return 1 unless ($cmd);
+  # make the path absolute first, so the file that is checked is the one
+  # that runs (exec of a bare name would search $PATH)
+  unless (File::Spec->file_name_is_absolute($cmd)) {
+    my $cwd = Cwd::getcwd();
+    unless (defined $cwd) {
+      write2log("pwd_external_check: no current directory for $cmd");
+      return 1;
+    }
+    $cmd = File::Spec->catfile($cwd,$cmd);
+  }
+  unless (-f $cmd && -x _) {
+    write2log("pwd_external_check: $cmd is not an executable file");
+    return 1;
+  }
   return 2 unless ($user);
   return 3 unless (defined $password);
 
-  open(OLDOUT,">&STDOUT");
-  open(OLDERR,">&STDERR");
-  open(STDOUT,"> /dev/null");
-  open(STDERR,">&STDOUT");
+  # user and password go to the program as one line "user password\n":
+  # a CR or LF in either one would inject another line
+  return 2 if ($user =~ /[\r\n]/);
+  return 3 if ($password =~ /[\r\n]/);
 
-  $res=-1;
-  if (open(PIPE,"| $cmd")) {
-    print PIPE "$user $password\n";
-    close(PIPE);
-    $res = $?;
+  # a program that exits without reading its input must not kill us with
+  # SIGPIPE; close() still gives its exit status in $?
+  local $SIG{PIPE} = 'IGNORE';
+
+  $pid = open($pipe,'|-');
+  unless (defined $pid) {
+    write2log("pwd_external_check: cannot fork for $cmd: $!");
+    return -1;
+  }
+  unless ($pid) {
+    # child: default SIGPIPE (an ignored one, ours or inherited from the
+    # web server, would pass to the program across exec), no output
+    $SIG{PIPE} = 'DEFAULT';
+    unless (open(STDOUT,'>','/dev/null') && open(STDERR,'>&',\*STDOUT)) {
+      write2log("pwd_external_check: cannot redirect output: $!");
+      POSIX::_exit(127);
+    }
+    { exec {$cmd} $cmd; }
+    write2log("pwd_external_check: cannot execute $cmd: $!");
+    POSIX::_exit(127);
   }
 
-  close(STDOUT);
-  close(STDERR);
+  print $pipe "$user $password\n";
+  close($pipe);
+  $res = $?;
 
-  open(STDOUT,">&OLDOUT");
-  open(STDERR,">&OLDERR");
-  close(OLDOUT);
-  close(OLDERR);
-
+  # killed by a signal (or core dump): exit code bits are 0, but the
+  # password was not accepted
+  if ($res & 127) {
+    write2log("pwd_external_check: $cmd killed by signal " . ($res & 127));
+    return 255;
+  }
+  # an exec failure is logged by the child
   return ($res >> 8);
 }
 
@@ -1124,6 +1394,72 @@ sub trim($) {
     return $s;
 }
 
+
+#
+# TSIG shared secret encryption helpers.
+#
+# Sauron stores TSIG shared secrets in the database encrypted with the
+# Sauron master key using RC5.  The original code only handled a single
+# 8-byte (64-bit) block, which is enough for legacy HMAC-MD5 but not for
+# the modern HMAC-SHA* algorithms whose secrets are 20-64 bytes long.
+#
+# These helpers process the secret in 8-byte ECB blocks so secrets of any
+# length are supported.  For an 8-byte secret the output is byte-for-byte
+# identical to the old single-block code, so existing keys keep working.
+# The padding added to fill the last block is plain zero bytes; the real
+# secret length is tracked separately (the keysize column) and used to
+# trim the padding on decryption, so no ambiguous padding scheme is needed.
+#
+
+# tsig_secret_encrypt($masterkey, $secret)
+#   $masterkey - raw (binary) Sauron master key
+#   $secret    - raw (decoded) secret bytes
+# returns the raw (binary) ciphertext.
+sub tsig_secret_encrypt($$) {
+  my($masterkey,$secret) = @_;
+  my $cipher = Crypt::Cipher::RC5->new($masterkey,16);
+  # zero-pad to a full block boundary
+  $secret .= "\0" x ((8 - length($secret) % 8) % 8);
+  my $out = '';
+  for (my $i=0; $i < length($secret); $i += 8) {
+    $out .= $cipher->encrypt(substr($secret,$i,8));
+  }
+  return $out;
+}
+
+# tsig_secret_decrypt($masterkey, $crypted, $len)
+#   $masterkey - raw (binary) Sauron master key
+#   $crypted   - raw (binary) ciphertext
+#   $len       - real secret length in bytes (0 = keep full padded block(s))
+# returns the raw (binary) secret bytes.
+sub tsig_secret_decrypt($$$) {
+  my($masterkey,$crypted,$len) = @_;
+  my $cipher = Crypt::Cipher::RC5->new($masterkey,16);
+  my $out = '';
+  for (my $i=0; $i < length($crypted); $i += 8) {
+    $out .= $cipher->decrypt(substr($crypted,$i,8));
+  }
+  $out = substr($out,0,$len) if ($len > 0);
+  return $out;
+}
+
+
+
+# random_hex($bytes)
+#
+# Returns $bytes random bytes from /dev/urandom as a lowercase hex string
+# (2*$bytes characters), or undef if /dev/urandom cannot be read.
+sub random_hex($) {
+  my($bytes) = @_;
+  my($fh,$buf);
+
+  return undef unless ($bytes && $bytes > 0);
+  return undef unless (open($fh,'<:raw','/dev/urandom'));
+  my $n = read($fh,$buf,$bytes);
+  close($fh);
+  return undef unless (defined $n && $n == $bytes);
+  return unpack('H*',$buf);
+}
 
 1;
 # eof
