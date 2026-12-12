@@ -1,5 +1,16 @@
 0.9.0 (beta)
 
+	- Web UI: news (motd) messages can be hidden, shown again, edited
+	  and deleted (Login > News, superuser) and get an optional
+	  expiration date; an expired message is no longer shown at login.
+	  Uses the existing news.expiration column, no schema change
+	  [svamberg]
+
+	- Web UI: an expiration date that does not exist (31-02-2027) is
+	  refused as invalid in every form; it made the page fail. A date
+	  past January 2038 (the columns are 32-bit integers) is cut to
+	  19-01-2038 instead of failing the update [svamberg]
+
 	- Passwords are stored as SHA-512 crypt with 300000 rounds
 	  ($SAURON_PWD_MODE=2, the new default). An older MD5, DES or
 	  weaker SHA-512 hash is replaced at the next successful web login.

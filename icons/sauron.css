@@ -949,6 +949,11 @@ body {
     font-style: italic;
 }
 
+/* News page (Login > News): hidden (expired) messages are greyed out. */
+.s-list .s-list__row[data-motd-state="hidden"] > td { color: var(--s-muted); }
+.s-motd__actions { white-space: nowrap; }
+.s-motd__actions .s-inline-form { margin: 0; }
+
 /* COPYRIGHT — shrinks to longest line, monospace pre block */
 .s-document {
     width: fit-content;
