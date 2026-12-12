@@ -16,6 +16,7 @@ use Sauron::CGI::Utils;
 use Sauron::Sauron;
 use HTML::Entities;
 use Data::Dumper;
+use Time::HiRes ();
 use strict;
 use warnings;
 use open ':locale';
@@ -41,7 +42,9 @@ use vars qw(
     $SERVER_ID $SAURON_USER_TIMEOUT $SAURON_AUTH_MODE
     $SAURON_NO_REMOTE_ADDR_AUTH $LOG_DIR $SAURON_PLUGINS $PROG_DIR
     %SAURON_RHF $SAURON_TEMP_LOCK $SAURON_SECURE_COOKIES
-    $SAURON_AUTH_PROG
+    $SAURON_AUTH_PROG $SAURON_PWD_MODE
+    $SAURON_LOGIN_MAX_FAILURES $SAURON_LOGIN_MAX_FAILURES_ADDR
+    $SAURON_LOGIN_FAILURE_WINDOW
 );
 
 $CGI::DISABLE_UPLOADS = 1; # no uploads
@@ -772,9 +775,13 @@ sub login_auth() {
   elsif ($u !~ /^[a-zA-Z0-9\-\.@]+\z/) {
     alert1("Invalid username!");
   }
+  elsif (login_limited($u)) {
+    # too many failed logins: the password is not checked at all
+  }
   else {
+    my $local_auth = 0;
+    $pwd_chk = -1;
     unless (get_user($u,\%user)) {
-      $pwd_chk = -1;
       if ($SAURON_AUTH_MODE==1) {
 	$pwd_chk=0;
       }
@@ -785,7 +792,14 @@ sub login_auth() {
 	  alert2("Authentication services unavailable!");
 	}
       } else {
+	$local_auth = 1;
+	my $t0 = Time::HiRes::time();
 	$pwd_chk = pwd_check($p,$user{password});
+	my $elapsed = Time::HiRes::time() - $t0;
+	# a locked account or an old hash answers sooner: the answer time
+	# must not tell that the user exists
+	pwd_pad_time($p,$user{password},$SAURON_PWD_MODE,$elapsed)
+	  if ($pwd_chk != 0);
       }
       if ( ($pwd_chk == 0) && (!defined($user{expiration}) ||
 	   $user{expiration} == 0 || $user{expiration} > time()) ) {
@@ -869,7 +883,17 @@ sub login_auth() {
 		"WHERE id=$user{'id'};");
 	update_lastlog($state{uid},$state{sid},1,
 		       $remote_addr,$remote_host);
+	if (login_limit_on() &&
+	    login_failure_clear($u,$remote_addr) < 0) {
+	  logmsg("err","cannot clear failed logins of ($u): " . db_errormsg());
+	}
+	pwd_rehash(\%user,$p) if ($local_auth);
       }
+    }
+    elsif ($SAURON_AUTH_MODE != 1 && !$SAURON_AUTH_PROG) {
+      # unknown user: spend the time of a password check anyway, so the
+      # answer time does not tell which user names exist
+      pwd_pad_time($p,undef,$SAURON_PWD_MODE);
     }
     if ($login_debug) {
 	print LOGIN_DEBUG $login_time,": ", $u, "\n",
@@ -891,6 +915,86 @@ sub login_auth() {
   }
   fix_utmp($SAURON_USER_TIMEOUT*2, 0);
   exit;
+}
+
+# login_limit_on()
+#
+# True if failed web logins are counted (SAURON_LOGIN_MAX_FAILURES or
+# SAURON_LOGIN_MAX_FAILURES_ADDR set and the password is checked here,
+# not by the web server).
+sub login_limit_on() {
+  return 0 if ($SAURON_AUTH_MODE == 1);
+  return (($SAURON_LOGIN_MAX_FAILURES // 0) > 0 ||
+	  ($SAURON_LOGIN_MAX_FAILURES_ADDR // 0) > 0);
+}
+
+# login_limited($user)
+#
+# Records a login attempt of $user from this address as a failed login
+# (the record is removed if the login succeeds, login_failure_clear()),
+# then counts the failed logins of SAURON_LOGIN_FAILURE_WINDOW seconds,
+# this one included: recording first, parallel attempts cannot all see
+# the old count. Returns 1 (and shows why) if the login must be refused
+# without checking the password; the attempt is then not kept. If the
+# database cannot record or count the attempts (no login_failures table:
+# sql/dbconvert_1.7to1.8 not run), the error is logged and the login goes
+# on without the limit.
+sub login_limited($) {
+  my($user) = @_;
+
+  return 0 unless (login_limit_on());
+  my $max = $SAURON_LOGIN_MAX_FAILURES // 0;
+  my $max_addr = $SAURON_LOGIN_MAX_FAILURES_ADDR // 0;
+  my $id = login_failure_add($user,$remote_addr,$SAURON_LOGIN_FAILURE_WINDOW);
+  if ($id < 0) {
+    logmsg("err","cannot record a login attempt, no limit on failed " .
+	   "logins: " . db_errormsg());
+    return 0;
+  }
+  my @n = login_failure_counts($user,$remote_addr,
+			       $SAURON_LOGIN_FAILURE_WINDOW);
+  unless (@n == 2) {
+    logmsg("err","cannot count failed logins, no limit on failed " .
+	   "logins: " . db_errormsg());
+    return 0;
+  }
+  if (($max > 0 && $n[0] > $max) || ($max_addr > 0 && $n[1] > $max_addr)) {
+    login_failure_remove($id);
+    logmsg("warning","login of ($user) from $remote_addr refused: " .
+	   "too many failed logins");
+    alert1("Too many failed logins, please try again later.");
+    return 1;
+  }
+  return 0;
+}
+
+# pwd_rehash($user,$password)
+#
+# After a successful login with a password stored in the database, replaces
+# a weak hash (pwd_needs_rehash) by a new one of SAURON_PWD_MODE. The
+# password change time is kept: the password is the same. Failures are only
+# logged, the login goes on.
+sub pwd_rehash($$) {
+  my($user,$password) = @_;
+
+  return unless (pwd_needs_rehash($user->{password},$SAURON_PWD_MODE));
+  # DES crypt checks only the first 8 characters and only 7 bits of each:
+  # a longer or non-ASCII password that matched may differ from the real one
+  return if ($user->{password} =~ /^CRYPT:\S{13}$/ &&
+	     (length($password) > 8 || $password =~ /[^\x00-\x7f]/));
+  my $new = pwd_make($password,$SAURON_PWD_MODE);
+  unless (defined $new) {
+    logmsg("err","cannot make a new password hash for ($user->{username})");
+    return;
+  }
+  my $id = $user->{id};
+  return unless (($id // '') =~ /^\d+\z/);
+  if (db_exec("UPDATE users SET password=" . db_encode_str($new) .
+	      " WHERE id=$id AND password=" .
+	      db_encode_str($user->{password})) < 0) {
+    logmsg("err","cannot store a new password hash for ($user->{username}): " .
+	   db_errormsg());
+  }
 }
 
 sub top_menu($) {

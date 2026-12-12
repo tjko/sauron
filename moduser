@@ -24,7 +24,7 @@ load_config();
 
 my $modgroup = ($PG_NAME eq 'modgroup' ? 1 : 0);
 my $fooname=($modgroup ? 'groupname' : 'username');
-$SAURON_PWD_MODE = 0 unless (defined($SAURON_PWD_MODE));
+$SAURON_PWD_MODE = 2 unless (defined($SAURON_PWD_MODE));
 
 my $user = (getpwuid($<))[0];
 my $mdate = time;
@@ -780,6 +780,8 @@ if ($modgroup) {
     }
 
     $pwd=pwd_make($opt_passwd,$SAURON_PWD_MODE);
+    fatal("Cannot encrypt the password (SAURON_PWD_MODE=$SAURON_PWD_MODE)!")
+      unless (defined $pwd);
     $res=db_exec("UPDATE users SET password='$pwd', " .
 		 " muser='$user', mdate='$mdate', last_pwd='$mdate' " .
 		 "WHERE id=$id;");
