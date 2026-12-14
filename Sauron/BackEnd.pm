@@ -160,11 +160,19 @@ $VERSION = '$Id:$ ';
 
 	     add_news
 	     get_news_list
+	     get_news
+	     update_news
+	     set_news_expiration
+	     delete_news
 
 	     get_who_list
 	     cgi_disabled
 	     get_permissions
 	     update_lastlog
+	     login_failure_counts
+	     login_failure_add
+	     login_failure_remove
+	     login_failure_clear
 	     update_history
 	     fix_utmp
 	     get_lastlog
@@ -5064,15 +5072,80 @@ sub add_news($) {
   return add_record('news',$rec);
 }
 
-sub get_news_list($$$) {
-  my($serverid,$count,$list) = @_;
+# get_news_list($serverid,$count,\@list[,$all])
+#
+# Fills @list with news messages for the server ($serverid) and the global
+# ones (server -1), newest first, at most $count of them (all of them when
+# $count is negative, 5 when it is 0 or undef). Only active messages are
+# listed (no expiration date or one in the future) unless $all is true.
+# Row columns: cdate, cuser, server, info, id, expiration, mdate, muser.
+sub get_news_list($$$;$) {
+  my($serverid,$count,$list,$all) = @_;
+
+  $count=5 unless ($count && $count =~ /^-?\d+$/ && $count != 0);
+  $serverid=-1 unless (defined $serverid && $serverid =~ /^-?\d+$/);
+  my @bind = ($serverid);
+  my $sql = "SELECT cdate,cuser,server,info,id,expiration,mdate,muser " .
+            "FROM news WHERE (server=-1 OR server=?) ";
+  unless ($all) {
+    $sql .= "AND (coalesce(expiration,0) <= 0 OR expiration > ?) ";
+    push @bind, time();
+  }
+  $sql .= "ORDER BY cdate DESC NULLS LAST, id DESC";
+  $sql .= " LIMIT " . int($count) if ($count > 0);
+  return (db_query($sql,$list,@bind) < 0 ? -1 : 0);
+}
+
+# get_news($id,\%rec) -> 0 if found, -1 if not
+sub get_news($$) {
+  my($id,$rec) = @_;
   my(@q);
 
-  $count=5 unless ($count > 0);
-  db_query("SELECT cdate,cuser,server,info FROM news " .
-	   "WHERE (server=-1 OR server=$serverid) " .
-	   "ORDER BY -cdate LIMIT $count;",$list);
+  return -1 unless (defined $id && $id =~ /^\d+$/ && $id > 0);
+  db_query("SELECT id,server,info,expiration,cdate,cuser,mdate,muser " .
+	   "FROM news WHERE id=?",\@q,$id);
+  return -1 unless (@q > 0);
+  %{$rec} = ();
+  @{$rec}{qw(id server info expiration cdate cuser mdate muser)} = @{$q[0]};
+  $rec->{expiration}=0 unless ($rec->{expiration});
   return 0;
+}
+
+# update_news(\%rec) -> result of db_exec (<0 on error)
+# Updates the server, message and expiration date (0/empty: none).
+sub update_news($) {
+  my($rec) = @_;
+
+  return -130 unless ($rec->{id} =~ /^\d+$/ && $rec->{id} > 0);
+  return -131 unless ($rec->{server} =~ /^-?\d+$/);
+  my $exp = (($rec->{expiration} // '') =~ /^\d+$/ && $rec->{expiration} > 0
+	     ? int($rec->{expiration}) : 'NULL');
+  return db_exec("UPDATE news SET server=" . int($rec->{server}) .
+		 ",info=" . db_encode_str($rec->{info}) .
+		 ",expiration=$exp,mdate=" . time() .
+		 ",muser=" . db_encode_str($muser) .
+		 " WHERE id=" . int($rec->{id}));
+}
+
+# set_news_expiration($id,$time) -> result of db_exec (<0 on error)
+# Sets the expiration date of a message ($time 0: no expiration date):
+# expiring it now hides the message, clearing the date shows it again.
+sub set_news_expiration($$) {
+  my($id,$time) = @_;
+
+  return -130 unless (defined $id && $id =~ /^\d+$/ && $id > 0);
+  my $exp = (defined $time && $time =~ /^\d+$/ && $time > 0
+	     ? int($time) : 'NULL');
+  return db_exec("UPDATE news SET expiration=$exp,mdate=" . time() .
+		 ",muser=" . db_encode_str($muser) . " WHERE id=" . int($id));
+}
+
+# delete_news($id) -> result of db_exec (<0 on error)
+sub delete_news($) {
+  my($id) = @_;
+
+  return -130 unless (defined $id && $id =~ /^\d+$/ && $id > 0);
+  return db_exec("DELETE FROM news WHERE id=" . int($id));
 }
 
 
@@ -5220,6 +5293,75 @@ sub update_lastlog($$$$$) {
     return -10 if (db_exec("UPDATE lastlog SET ldate=$ldate,state=$type " .
 			   "WHERE sid=$sid;") < 0);
   }
+  return 0;
+}
+
+# login_failure_counts($user,$addr,$window)
+#
+# Counts failed web logins of the last $window seconds: from $addr for the
+# user $user, and from $addr for any user. Returns the list
+# ($user_addr_count,$addr_count), or an empty list on a database error.
+sub login_failure_counts($$$) {
+  my($user,$addr,$window) = @_;
+  my(@q);
+
+  $window = 0 unless (($window // '') =~ /^\d+\z/);
+  my $since = time() - $window;
+  my $u = db_encode_str($user // '');
+  my $a = db_encode_str($addr // '');
+  return () if (db_query("SELECT COUNT(*), " .
+			 "COALESCE(SUM(CASE WHEN username=$u THEN 1 ELSE 0 END),0) " .
+			 "FROM login_failures WHERE addr=$a AND date > $since",
+			 \@q) < 0);
+  return () unless (@q == 1);
+  return ($q[0][1] + 0, $q[0][0] + 0);
+}
+
+# login_failure_add($user,$addr,$window)
+#
+# Records a failed web login (or a login attempt not yet known to succeed)
+# of $user from $addr and removes records older than $window seconds.
+# Returns the id of the new record, or -10 on a database error.
+sub login_failure_add($$$) {
+  my($user,$addr,$window) = @_;
+  my(@q);
+
+  my $now = time();
+  my $u = db_encode_str($user // '');
+  my $a = db_encode_str($addr // '');
+  return -10 if (db_query("INSERT INTO login_failures (username,addr,date) " .
+			  "VALUES($u,$a,$now) RETURNING id",\@q) < 0);
+  return -10 unless (@q == 1 && ($q[0][0] // '') =~ /^\d+\z/);
+  if (($window // '') =~ /^\d+\z/) {
+    my $old = $now - $window;
+    db_exec("DELETE FROM login_failures WHERE date <= $old");
+  }
+  return $q[0][0];
+}
+
+# login_failure_remove($id)
+#
+# Removes the record $id of login_failure_add(). Returns 0, or -10 on a
+# database error.
+sub login_failure_remove($) {
+  my($id) = @_;
+
+  return -10 unless (($id // '') =~ /^\d+\z/);
+  return -10 if (db_exec("DELETE FROM login_failures WHERE id=$id") < 0);
+  return 0;
+}
+
+# login_failure_clear($user,$addr)
+#
+# Removes the failed logins of $user from $addr (after a successful
+# login). Returns 0, or -10 on a database error.
+sub login_failure_clear($$) {
+  my($user,$addr) = @_;
+
+  my $u = db_encode_str($user // '');
+  my $a = db_encode_str($addr // '');
+  return -10 if (db_exec("DELETE FROM login_failures " .
+			 "WHERE username=$u AND addr=$a") < 0);
   return 0;
 }
 

@@ -98,10 +98,14 @@ $DB_PASSWORD = "bar";
 # $SAURON_REMOVE_EXPIRED_DELAY = 30;
 
 # default method for encrypting passwords:
-#        0 = simple MD5 based hash with salt
-#        1 = standard Unix crypt
+#        0 = simple MD5 based hash with salt (weak, compatibility only)
+#        1 = standard Unix (DES) crypt (weak, only 8 characters count;
+#            compatibility only)
+#        2 = (default) SHA-512 crypt with many rounds; older MD5, DES and
+#            SHA-512 hashes with fewer rounds are replaced by a new one at
+#            the next successful web login
 #
-# $SAURON_PWD_MODE = 1;
+# $SAURON_PWD_MODE = 2;
 
 # control how strict domain name validation rules to use:
 #	0 = allow only fully compliant names
@@ -145,6 +149,20 @@ $DB_PASSWORD = "bar";
 
 # idle timeout for user sessions (in seconds)
 # $SAURON_USER_TIMEOUT = 3600;
+
+# limit on password guessing (web login with internal authentication or
+# SAURON_AUTH_PROG): at most SAURON_LOGIN_MAX_FAILURES failed logins of one
+# user from one address and at most SAURON_LOGIN_MAX_FAILURES_ADDR failed
+# logins from one address (any user) in SAURON_LOGIN_FAILURE_WINDOW
+# seconds; further logins from that address are refused until older
+# failures leave the window. 0 turns the limit off. The address is
+# REMOTE_ADDR: behind a reverse proxy (all users from one address) set
+# SAURON_LOGIN_MAX_FAILURES_ADDR to 0 or high enough. Needs the table
+# login_failures (sql/dbconvert_1.7to1.8); without it the error is logged
+# and logins are not limited.
+# $SAURON_LOGIN_MAX_FAILURES = 5;
+# $SAURON_LOGIN_MAX_FAILURES_ADDR = 20;
+# $SAURON_LOGIN_FAILURE_WINDOW = 900;
 
 # authorization level needed to see vlan info in web interface
 # $ALEVEL_VLANS = 5;

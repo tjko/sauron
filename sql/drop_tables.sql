@@ -33,6 +33,7 @@ DROP TABLE history;
 DROP TABLE hosts;
 DROP TABLE keys;
 DROP TABLE lastlog;
+DROP TABLE login_failures;
 DROP TABLE leases;
 DROP TABLE mx_entries;
 DROP TABLE mx_templates;

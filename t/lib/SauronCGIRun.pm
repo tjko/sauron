@@ -5,7 +5,8 @@
 #                         token => 1);
 #
 # token => 1 adds the form token (csrf_token) of the session in the cookie,
-# as every form of the web UI does. Returns the raw output (headers and
+# as every form of the web UI does. addr => '192.0.2.1' sets REMOTE_ADDR
+# (default 127.0.0.1). Returns the raw output (headers and
 # page). cookie_of($out) gives the "sauron-<id>=<hex>" of a Set-Cookie.
 #
 package SauronCGIRun;
@@ -54,7 +55,7 @@ sub cgi_request {
     local $ENV{CONTENT_LENGTH}    = ($method eq 'POST' ? length($data) : 0);
     local $ENV{PATH_INFO}         = $a{path} // '';
     local $ENV{HTTP_COOKIE}       = $a{cookie} // '';
-    local $ENV{REMOTE_ADDR}       = '127.0.0.1';
+    local $ENV{REMOTE_ADDR}       = $a{addr} // '127.0.0.1';
     local $ENV{SCRIPT_NAME}       = '/cgi-bin/sauron.cgi';
     local $ENV{SERVER_NAME}       = 'localhost';
     local $ENV{SERVER_PORT}       = '80';

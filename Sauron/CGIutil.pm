@@ -428,6 +428,12 @@ sub form_check_field($$$) {
   } elsif ($type eq 'expiration') {
     return 'Invalid expiration date specification'
       unless ($value =~ /^(\d{1,2}[\-\.\/]\d{1,2}[\-\.\/]\d{4}|\+\d+[dmy])$/);
+    # a date that does not exist (31-02-2027) would make timelocal() die
+    # in form_check_form() (a date past the INT4 column is cut there)
+    if ($value =~ /^(\d{1,2})[\-\.\/](\d{1,2})[\-\.\/](\d{4})$/) {
+      my $t = eval { timelocal(0,0,0,$1,$2-1,$3-1900) };
+      return 'Invalid expiration date' unless (defined $t && $t > 0);
+    }
     return '';
   } elsif ($type eq 'daterange') {
     return 'Invalid date range specification'
@@ -663,6 +669,9 @@ sub form_check_form($$$) {
 	} else {
 	  $val=0;
 	}
+	# expiration columns are INT4: a later date is cut to January 2038
+	# (an expiration limit of the user, elimit, may still lower it)
+	$val=2147483647 if ($val > 2147483647);
       }
       $data->{$tag}=$val;
     }

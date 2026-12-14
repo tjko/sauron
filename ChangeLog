@@ -1,5 +1,31 @@
 0.9.0 (beta)
 
+	- Web UI: news (motd) messages can be hidden, shown again, edited
+	  and deleted (Login > News, superuser) and get an optional
+	  expiration date; an expired message is no longer shown at login.
+	  Uses the existing news.expiration column, no schema change
+	  [svamberg]
+
+	- Web UI: an expiration date that does not exist (31-02-2027) is
+	  refused as invalid in every form; it made the page fail. A date
+	  past January 2038 (the columns are 32-bit integers) is cut to
+	  19-01-2038 instead of failing the update [svamberg]
+
+	- Passwords are stored as SHA-512 crypt with 300000 rounds
+	  ($SAURON_PWD_MODE=2, the new default). An older MD5, DES or
+	  weaker SHA-512 hash is replaced at the next successful web login.
+	  Salts come from /dev/urandom. Hashes of other crypt methods
+	  supported by the C library (yescrypt, bcrypt) are accepted [svamberg]
+
+	- Web UI login: failed logins are counted per user and address and
+	  per address ($SAURON_LOGIN_MAX_FAILURES,
+	  $SAURON_LOGIN_MAX_FAILURES_ADDR, $SAURON_LOGIN_FAILURE_WINDOW);
+	  over the limit the login is refused without checking the password.
+	  An unknown user or a locked account takes as long as a password
+	  check.
+	  New table login_failures (sql/*.sql and dbconvert_1.7to1.8
+	  updated) [svamberg]
+
 	- Web UI login: the session id is 128 random bits and the session
 	  cookie is HttpOnly and SameSite=Lax (Secure with
 	  SAURON_SECURE_COOKIES). A link to a page in Sauron still leads
