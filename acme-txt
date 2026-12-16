@@ -219,7 +219,7 @@ sub delete_txt_host($$$$) {
   db_ok(db_exec("DELETE FROM hosts WHERE id=$id AND type=13"), "delete host");
   db_ok(db_exec("UPDATE zones SET rdate=$t WHERE id=$zoneid"), "update zone");
   history('ACME: delete TXT', $info, $id);
-  db_commit() or db_fail("commit");
+  db_fail("commit") if (db_commit() < 0);
 }
 
 sub do_add($$$$$$$) {
@@ -276,7 +276,7 @@ sub do_add($$$$$$$) {
   }
   host_touch($id, $set);
   history('ACME: add TXT', $info, $id) unless ($exists);
-  db_commit() or db_fail("commit");
+  db_fail("commit") if (db_commit() < 0);
 
   print "acme-txt: ", ($exists ? "$fqdn already has this value\n" :
 		       "added TXT $fqdn\n");
@@ -321,7 +321,7 @@ sub do_del($$$$$) {
     }
     host_touch($id);
     history('ACME: delete TXT', $info, $id);
-    db_commit() or db_fail("commit");
+    db_fail("commit") if (db_commit() < 0);
   }
   print "acme-txt: deleted TXT $fqdn\n";
   return EXIT_OK;

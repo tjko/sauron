@@ -27,8 +27,8 @@ export PGUSER="${PGUSER:-${SAURON_DB_USER:-sauron}}"
 export PGPASSWORD="${PGPASSWORD:-${SAURON_DB_PASSWORD:-sauron}}"
 
 log() { printf '%s %s\n' "[sauron-lab]" "$*"; }
-# Sauron CLI tools often exit(db_commit()), i.e. 1 on success; check results
-# with psql instead of relying on the exit status.
+# Check results with psql instead of relying on the exit status of the
+# Sauron CLI tools.
 run() { "$@" >/dev/null || true; }
 q() { psql -At -v ON_ERROR_STOP=1 -c "$1"; }
 die() { log "ERROR: $*"; exit 1; }

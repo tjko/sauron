@@ -364,7 +364,7 @@ for $i (0..$#q) {
 
   if ($opt_delete) {
     print "\tDelete: $q[$i][1]\n";
-    fatal("cannot delete host: $q[$i][1]") if (delete_host($id));
+    fatal("cannot delete host: $q[$i][1]") if (delete_host($id) < 0);
     update_history(-1, -1, 1,      # No UID. No SID. 1 = Host table changes.
 		   'DELETE: Host', # Action.
 		   "domain: $q[$i][1], ip: $host{ip}[1][1], mac: $q[$i][3] (login: " . getlogin(). ')', # Info
@@ -476,7 +476,7 @@ for $i (0..$#q) {
     print "Updating $q[$i][1]...\n";
 
     fatal("cannot update host: $q[$i][1]\n" . db_errormsg() . "\n")
-	if (update_host(\%host));
+	if (update_host(\%host) < 0);
 
     for my $ind1 (0..$#{$history[0]}) {
 	update_history(-1, -1, 1,          # No UID. No SID. 1 = Host table changes.

@@ -2669,7 +2669,7 @@ make_kea_ddns_conf() if ($kea_d2_conf);
 # deployed, but any updates to configuration serial numbers get cancelled.
 eval {
     db_ignore_begin_and_commit(0); # Allow commit again.
-    db_commit();
+    die(db_lasterrormsg() . "\n") if (db_commit() < 0);
 };
 if ($@) {
     print $@ . "\n";

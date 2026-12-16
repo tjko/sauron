@@ -229,9 +229,22 @@ sub db_begin() {
   return db_exec("BEGIN;");
 }
 
+# db_commit()
+# Commits the transaction opened by db_begin().
+# Returns: 0 on success (also when commits are ignored, see
+# db_ignore_begin_and_commit()), -1 when the changes were not committed;
+# db_lasterrormsg() tells why.
 sub db_commit() {
-  return if ($db_ignore_begin_and_commit_flag == 1);
-  return db_exec("COMMIT;");
+  return 0 if ($db_ignore_begin_and_commit_flag == 1);
+  return -1 if (db_exec("COMMIT;") < 0);
+  # a failed statement aborts the transaction: PostgreSQL then answers
+  # COMMIT with ROLLBACK
+  if ($db_last_result->cmdStatus eq 'ROLLBACK') {
+    $db_last_error_msg = 'transaction aborted by an earlier error, ' .
+                         'changes rolled back';
+    return -1;
+  }
+  return 0;
 }
 
 sub db_rollback() {

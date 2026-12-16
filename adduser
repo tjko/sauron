@@ -217,11 +217,14 @@ if ($sid != -1 && $zid != -1 && $gid == -1 && $opt_superuser eq 'false') {
     print "Read access for zone $opt_zone given to user $opt_user.\n";
 }
 
+fatal("Cannot commit changes to database: " . db_lasterrormsg())
+	if (db_commit() < 0);
+
 print "User $opt_user added successfully.\n";
 print "Remember to give user some rights with moduser command.\n"
 	  if (($opt_superuser ne 'true') and ($gid < 1));
 
-exit(db_commit());
+exit(0);
 
 # eof
 
