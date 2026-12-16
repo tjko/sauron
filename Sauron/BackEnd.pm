@@ -5888,8 +5888,10 @@ sub add_catalog_group_def($$$) {
 
 # delete_catalog_group_def($catalog_zone_id, $group_name)
 # Removes a group definition from a catalog zone.
-# Also removes all group assignments using this name within the catalog.
-# Returns: 0 on success, negative on error
+# Also removes all group assignments using this name within the catalog,
+# in one transaction.
+# Returns: 0 or more on success, negative on error (-100: commit failed;
+# reported by the DB-Pg.pm backend, DB-DBI.pm's db_commit() is never < 0)
 sub delete_catalog_group_def($$) {
   my($catalog_zone_id, $group_name) = @_;
   my($res);
@@ -5897,19 +5899,25 @@ sub delete_catalog_group_def($$) {
   return -1 unless ($catalog_zone_id > 0);
   return -2 unless (defined($group_name) && $group_name ne '');
 
+  # both deletes or neither: no group definition left without its
+  # assignments removed, or the other way round
+  db_begin();
+
   # Delete group assignments that reference this group within this catalog
   $res = db_exec("DELETE FROM zone_catalog_groups WHERE id IN (" .
                  "SELECT zcg.id FROM zone_catalog_groups zcg " .
                  "JOIN zone_catalogs zc ON zcg.zone_catalog_id = zc.id " .
                  "WHERE zc.catalog_zone_id = $catalog_zone_id " .
                  "AND zcg.group_name = " . db_encode_str($group_name) . ")");
-  return $res if ($res < 0);
+  if ($res < 0) { db_rollback(); return $res; }
 
   # Delete the group definition
   $res = db_exec("DELETE FROM catalog_group_defs " .
                  "WHERE catalog_zone_id=$catalog_zone_id AND group_name=" .
                  db_encode_str($group_name));
+  if ($res < 0) { db_rollback(); return $res; }
 
+  return -100 if (db_commit() < 0);
   return $res;
 }
 

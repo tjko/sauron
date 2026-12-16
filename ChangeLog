@@ -44,6 +44,12 @@
 	- browser.cgi and sauron.cgi log SQL and Perl errors instead of
 	  showing them in the page [svamberg]
 
+	- Web UI, Catalog Groups: "Confirm Delete" deletes the group (it showed
+	  the confirmation page again), "Cancel" no longer deletes it, and the
+	  add form works right after a delete. The group and its assignments
+	  are deleted in one transaction. Group comments and names are
+	  HTML-escaped [svamberg]
+
 	- Web UI: an IP address typed into the empty row of a host's IP list
 	  is added when the form is submitted (Apply), as if 'Add' had been
 	  pressed. It was dropped silently while the page reported that the

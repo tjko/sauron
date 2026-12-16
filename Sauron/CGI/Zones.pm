@@ -766,6 +766,11 @@ sub menu_handler {
 
     # Handle form actions
     my $action = param('grp_action') || '';
+    # Cancel on the confirmation page sends grp_action=confirm_delete too
+    if ($action eq 'confirm_delete' && param('grp_cancel_del')) {
+      alert1("Group not deleted.");
+      $action = '';
+    }
 
     # Add group
     if ($action eq 'add') {
@@ -786,6 +791,8 @@ sub menu_handler {
           alert1("Failed to add group (error: $res)");
         } else {
           success1("Group '$new_name' added successfully.");
+          # an empty add form for the next group
+          Delete('grp_new_name','grp_new_comment');
         }
       }
     }
@@ -800,7 +807,7 @@ sub menu_handler {
         if ($res < 0) {
           alert1("Failed to delete group (error: $res)");
         } else {
-          success1("Group '$del_name' deleted.");
+          success1("Group '" . encode_entities($del_name) . "' deleted.");
         }
       }
     }
@@ -814,7 +821,7 @@ sub menu_handler {
         my %usage;
         get_catalog_group_usage($zoneid, $del_name, \%usage);
 
-        print h2("Delete group: $del_name"),
+        print h2("Delete group: " . encode_entities($del_name)),
               start_form(-method=>'POST',-action=>$selfurl),
               hidden('menu','zones'),hidden('sub','CatalogGroups');
 
@@ -825,7 +832,9 @@ sub menu_handler {
           for my $zu (@{$usage{zones}}) {
             my $zu_name = $zu->[1];
             my $zu_type = $zone_type_names{$zu->[2]} || $zu->[2];
-            print "<LI><a href=\"$selfurl?menu=zones&selected_zone=$zu_name\">$zu_name</a> ($zu_type)</LI>";
+            print "<LI><a href=\"$selfurl?menu=zones&amp;selected_zone=" .
+                  CGI::escape($zu_name) . "\">" . encode_entities($zu_name) .
+                  "</a> (" . encode_entities($zu_type) . ")</LI>";
           }
           print "</UL>",
                 "<P>Deleting this group will <strong>remove it from all these zones</strong>.</P>";
@@ -833,8 +842,11 @@ sub menu_handler {
           print p,"This group is not assigned to any zone.";
         }
 
-        print hidden('grp_action','confirm_delete'),
-              hidden('grp_del_name',$del_name),
+        # -override: the value of this request (grp_action=delete) would
+        # stick otherwise, and Confirm would show this page again
+        print hidden(-name=>'grp_action',-default=>'confirm_delete',
+                     -override=>1),
+              hidden(-name=>'grp_del_name',-default=>$del_name,-override=>1),
               submit(-name=>'grp_confirm_del',-value=>'Confirm Delete')," ",
               submit(-name=>'grp_cancel_del',-value=>'Cancel'),
               end_form;
@@ -843,7 +855,7 @@ sub menu_handler {
     }
 
     # Main display: list existing groups + add form
-    print h2("Catalog Zone Groups: $zone_name");
+    print h2("Catalog Zone Groups: " . encode_entities($zone_name));
 
     # Load current group definitions
     my %gdefs;
@@ -858,7 +870,8 @@ sub menu_handler {
       for my $gdef (@{$gdefs{groups}}) {
         my $gid = $gdef->[0];
         my $gname = $gdef->[1];
-        my $gcomment = $gdef->[2] || '&nbsp;';
+        my $gcomment = (defined $gdef->[2] && $gdef->[2] ne '')
+                       ? encode_entities($gdef->[2]) : '&nbsp;';
 
         # Check usage count
         my %usage;
@@ -878,7 +891,8 @@ sub menu_handler {
                        "<INPUT type=submit value=Delete></FORM>";
 
         print '<tr class="s-list__row">',
-              td([$ord, "<strong>$gname</strong>", $gcomment, $usage_str, $del_form]),
+              td([$ord, "<strong>" . encode_entities($gname) . "</strong>",
+                  $gcomment, $usage_str, $del_form]),
               '</tr>';
         $ord++;
       }
@@ -891,7 +905,7 @@ sub menu_handler {
     print h3("Add New Group"),
           start_form(-method=>'POST',-action=>$selfurl),
           hidden('menu','zones'),hidden('sub','CatalogGroups'),
-          hidden('grp_action','add'),
+          hidden(-name=>'grp_action',-default=>'add',-override=>1),
           '<table class="s-form">',
           '<tr class="s-form__row">',
           '<td class="s-form__label">Group name:</td>',
@@ -912,7 +926,9 @@ sub menu_handler {
           end_form;
 
     # Link back to zone display
-    print "<BR><a href=\"$selfurl?menu=zones&selected_zone=$zone_name\">&laquo; Back to zone $zone_name</a>";
+    print "<BR><a href=\"$selfurl?menu=zones&amp;selected_zone=" .
+          CGI::escape($zone_name) . "\">&laquo; Back to zone " .
+          encode_entities($zone_name) . "</a>";
 
     return;
   }
