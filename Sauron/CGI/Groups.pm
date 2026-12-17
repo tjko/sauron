@@ -250,7 +250,11 @@ sub menu_handler {
 	return;
       }
       db_ignore_begin_and_commit(0);
-      db_commit();
+      if (db_commit() < 0) {
+	alert1("Group delete failed!");
+	alert2(db_lasterrormsg());
+	return;
+      }
 
       success1("Group successfully deleted.");
       return;

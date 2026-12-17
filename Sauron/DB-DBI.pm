@@ -173,9 +173,35 @@ sub db_begin() {
   return $dbh->begin_work();
 }
 
+# db_commit()
+# Commits the transaction opened by db_begin().
+# Returns: 0 on success (also when commits are ignored, see
+# db_ignore_begin_and_commit(), or when no transaction is open),
+# -1 when the changes were not committed; db_lasterrormsg() tells why.
 sub db_commit() {
-  return if ($db_ignore_begin_and_commit_flag == 1);
-  return $dbh->commit();
+  return 0 if ($db_ignore_begin_and_commit_flag == 1);
+  # AutoCommit on: no transaction open, every statement is already
+  # committed (DBI would only warn "commit ineffective")
+  return 0 if ($dbh->{AutoCommit});
+
+  # A failed statement aborts the transaction: PostgreSQL then answers
+  # COMMIT with ROLLBACK and DBD::Pg's commit() still returns true.
+  if ($dbh->pg_ping() == 4) {
+    $db_last_error_msg = 'transaction aborted by an earlier error, ' .
+                         'changes rolled back';
+    $dbh->rollback();
+    return -1;
+  }
+
+  # commit() may return true even when COMMIT itself fails (e.g. a
+  # deferred constraint), so check err too
+  my $r = $dbh->commit();
+  if (!$r || $dbh->err) {
+    $db_last_error_msg = $dbh->errstr || 'commit failed';
+    $dbh->rollback() unless ($dbh->{AutoCommit});
+    return -1;
+  }
+  return 0;
 }
 
 sub db_rollback() {

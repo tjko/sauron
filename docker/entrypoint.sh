@@ -139,8 +139,8 @@ init_db() {
   fi
 
   log "Creating superuser '${SAURON_ADMIN_USER}'"
-  # adduser ends with exit(db_commit()); DBI true is 1, so success often
-  # yields exit status 1 — do not treat that as failure under set -e.
+  # Do not stop on adduser's exit status under set -e: the check below
+  # reports a user that was not created.
   "$SAURON_HOME/adduser" \
     --user="$SAURON_ADMIN_USER" \
     --passwd="$SAURON_ADMIN_PASSWORD" \
