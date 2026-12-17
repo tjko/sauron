@@ -12,7 +12,7 @@ use strict;
 use vars qw($VERSION @ISA @EXPORT);
 
 use Sys::Syslog qw(:DEFAULT setlogsock);
-Sys::Syslog::setlogsock('unix');
+eval { local $SIG{__WARN__} = sub {}; Sys::Syslog::setlogsock('unix') };
 
 $VERSION = '$Id:$ ';
 
@@ -67,11 +67,14 @@ sub db_connect2() {
   $user = ($main::DB_USER ? $main::DB_USER : '');
   $password = ($main::DB_PASSWORD ? $main::DB_PASSWORD : '');
 
-  $dbh = DBI->connect($dsn,$user,$password);
+  $dbh = DBI->connect($dsn,$user,$password,{ pg_enable_utf8 => 1 });
   unless ($dbh) {
     error("db_connect() failed: " . $DBI::errstr);
     return 0;
   }
+
+  # Keep DB connection text encoding consistent with CGI UTF-8 handling.
+  $dbh->do("SET client_encoding TO 'UTF8'");
 
   return 1;
 }
@@ -101,6 +104,7 @@ sub db_exec($) {
 
 # $db_last_oid=$sth->{pg_oid_status}; # ** Removed 2018-09-25 TVu
 # eval { $db_last_id = $sth->fetch()->[0]; }; # ** Added 2018-09-25 TVu
+  $db_last_id = -1; # reset if eval() fails
   eval { # ** Added 2018-10-01 TVu
       $db_last_id = $sqlstr =~ /returning/i ? $sth->fetch()->[0] : -1;
   };
@@ -169,9 +173,35 @@ sub db_begin() {
   return $dbh->begin_work();
 }
 
+# db_commit()
+# Commits the transaction opened by db_begin().
+# Returns: 0 on success (also when commits are ignored, see
+# db_ignore_begin_and_commit(), or when no transaction is open),
+# -1 when the changes were not committed; db_lasterrormsg() tells why.
 sub db_commit() {
-  return if ($db_ignore_begin_and_commit_flag == 1);
-  return $dbh->commit();
+  return 0 if ($db_ignore_begin_and_commit_flag == 1);
+  # AutoCommit on: no transaction open, every statement is already
+  # committed (DBI would only warn "commit ineffective")
+  return 0 if ($dbh->{AutoCommit});
+
+  # A failed statement aborts the transaction: PostgreSQL then answers
+  # COMMIT with ROLLBACK and DBD::Pg's commit() still returns true.
+  if ($dbh->pg_ping() == 4) {
+    $db_last_error_msg = 'transaction aborted by an earlier error, ' .
+                         'changes rolled back';
+    $dbh->rollback();
+    return -1;
+  }
+
+  # commit() may return true even when COMMIT itself fails (e.g. a
+  # deferred constraint), so check err too
+  my $r = $dbh->commit();
+  if (!$r || $dbh->err) {
+    $db_last_error_msg = $dbh->errstr || 'commit failed';
+    $dbh->rollback() unless ($dbh->{AutoCommit});
+    return -1;
+  }
+  return 0;
 }
 
 sub db_rollback() {
@@ -206,7 +236,7 @@ sub db_build_list_str($) {
     $tmp.="," if ($tmp);
     #$f =~ s/\'/\\\'/g;
     $f =~ s/\'/\'\'/g;
-    $f =~ s/\"/\\\\\"/g;
+    $f =~ s/\"/\\\"/g;
     $tmp.="\"$f\"";
   }
 

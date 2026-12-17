@@ -275,7 +275,7 @@ if ($opt_move) {
 }
 
 if ($opt_rename) {
-  fatal("invalid substituion regexp for parameter rename: $opt_rename")
+  fatal("invalid substitution regexp for parameter rename: $opt_rename")
     unless ($opt_rename =~ /^s\/(.*)\/(.*)\/$/);
   $rename1=$1; $rename2=$2;
   print "Rename rule: s/$rename1/$rename2/\n";
@@ -346,13 +346,16 @@ for $i (0..$#q) {
     $m_net += ($m_ip->intip() - $m_net->intip());
     $new_ip = ip_compress_address($m_net->ip(), $m_net->version());
 
-    while (ip_in_use($serverid,$new_ip)) {
+    my $in_use;
+    while (($in_use = ip_in_use($serverid,$new_ip)) > 0) {
       #print "\tSKIP ip: $new_ip\n";
       $m_net++;
       last if (!defined $m_net); # TVu 13.01.2016
       $new_ip = ip_compress_address($m_net->ip(), $m_net->version());
     }
-    fatal("cannot find new ip!") if (ip_in_use($serverid,$new_ip));
+    fatal("cannot check whether $new_ip is in use (error $in_use)")
+      if ($in_use < 0);
+    fatal("cannot find new ip!") if ($in_use > 0);
     print "\tnew ip: $new_ip\n";
   }
 
@@ -361,7 +364,7 @@ for $i (0..$#q) {
 
   if ($opt_delete) {
     print "\tDelete: $q[$i][1]\n";
-    fatal("cannot delete host: $q[$i][1]") if (delete_host($id));
+    fatal("cannot delete host: $q[$i][1]") if (delete_host($id) < 0);
     update_history(-1, -1, 1,      # No UID. No SID. 1 = Host table changes.
 		   'DELETE: Host', # Action.
 		   "domain: $q[$i][1], ip: $host{ip}[1][1], mac: $q[$i][3] (login: " . getlogin(). ')', # Info
@@ -473,7 +476,7 @@ for $i (0..$#q) {
     print "Updating $q[$i][1]...\n";
 
     fatal("cannot update host: $q[$i][1]\n" . db_errormsg() . "\n")
-	if (update_host(\%host));
+	if (update_host(\%host) < 0);
 
     for my $ind1 (0..$#{$history[0]}) {
 	update_history(-1, -1, 1,          # No UID. No SID. 1 = Host table changes.
