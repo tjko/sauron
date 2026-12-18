@@ -669,12 +669,16 @@ sub _host_changed_since_submission {
 		 "FROM dns_change_requests WHERE id = \$1", \@rq, $request_id);
 	return 0 unless (@rq > 0 && $rq[0][0] =~ /^[MD]$/ && $rq[0][1] > 0);
 	my $orig = _deserialize($rq[0][2]);
-	return 0 unless (ref($orig) eq 'HASH' && defined $orig->{mdate} &&
-			 $orig->{mdate} =~ /^\d+\z/);
+	# no copied mdate key: data not from get_host(), nothing to compare
+	return 0 unless (ref($orig) eq 'HASH' && exists $orig->{mdate});
 	db_query("SELECT mdate FROM hosts WHERE id = \$1", \@h, $rq[0][1]);
 	# a deleted host: applying fails and says so
-	return 0 unless (@h > 0 && defined $h[0][0]);
-	return ($h[0][0] != $orig->{mdate} ? 1 : 0);
+	return 0 unless (@h > 0);
+	# mdate is NULL (empty in the copy) until the host is first modified
+	my $then = (defined $orig->{mdate} && $orig->{mdate} =~ /^\d+\z/ ?
+		    $orig->{mdate} : '');
+	my $now = (defined $h[0][0] ? $h[0][0] : '');
+	return ($now ne $then ? 1 : 0);
 }
 
 # request_apply_failed(request_id) -> 1/0

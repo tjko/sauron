@@ -300,6 +300,20 @@ subtest 'no retry over a host changed since the submission' => sub {
     is($st, 'rejected', 'the request can be closed');
 };
 
+subtest 'no retry over a host first modified after the submission' => sub {
+    db_exec("UPDATE hosts SET mdate=NULL WHERE id=$hostid");
+    my $req = submit_modify($polid, 'stale2');
+    as_user($approver);
+    $fail_apply = 1;
+    record_approval_decision_web($req, $approver, 'A', 'ok');
+    $fail_apply = 0;
+    db_exec("UPDATE hosts SET info='edited2', mdate=3000 WHERE id=$hostid");
+    my ($st, $msg) = record_approval_decision_web($req, $approver, 'A', 'again');
+    is($st, 'error', 'retry refused');
+    is(info_of(), 'edited2', 'the newer edit is kept');
+    record_approval_decision_web($req, $approver, 'R', 'outdated');
+};
+
 subtest 'no failed apply: missing level is not a failure' => sub {
     my $before = info_of();
     my $req = submit_modify($polid, 'level-gone');
