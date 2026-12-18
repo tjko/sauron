@@ -269,10 +269,12 @@ sub record_approval_decision_web {
 	db_query("SELECT id, level_order, level_type FROM approval_levels " .
 		 "WHERE policy_id = \$1 AND level_order = \$2", \@lv,
 		 $policy_id, $current_level);
+	my $apply_failed = request_apply_failed($request_id);
 	if (@lv == 0) {
-		# no approval level: the request only waits for applying the
-		# change, which failed when it was submitted
-		return ('error', 'Level not found') unless ($is_superuser);
+		# no approval level: a superuser may apply again (or close) a
+		# request whose apply failed, e.g. at submission
+		return ('error', 'Level not found')
+		  unless ($is_superuser && $apply_failed);
 		return _retry_or_close($request_id, undef, $user_id, $decision,
 				       $reason);
 	}
@@ -286,9 +288,9 @@ sub record_approval_decision_web {
 		return ('error', 'User is not an approver for this level') unless (@approver_check > 0);
 	}
 
-	# The level has approved the request, yet it is still pending:
-	# applying the change failed. Approve tries again, Reject closes it.
-	if (_level_approved($request_id, $level_id, $level_type)) {
+	# Applying the approved change failed: Approve tries again, Reject
+	# closes the request.
+	if ($apply_failed) {
 		return _retry_or_close($request_id, $level_order, $user_id,
 				       $decision, $reason);
 	}
@@ -386,14 +388,10 @@ sub record_approval_decision_web {
 # Returns 1 when the request is (or already was) applied.
 sub apply_change {
 	my ($request_id) = @_;
-	my (@lk, @st, $res);
+	my (@st, $res);
 
 	return 0 unless ($request_id =~ /^\d+\z/ && $request_id > 0);
-	if (db_query("SELECT pg_advisory_lock(\$1, \$2)", \@lk,
-		     APPLY_LOCK_KEY, $request_id) < 0) {
-		write2log("approval: cannot lock request $request_id");
-		return 0;
-	}
+	return 0 unless (_lock_request($request_id));
 	db_query("SELECT status FROM dns_change_requests WHERE id = \$1",
 		 \@st, $request_id);
 	if (@st > 0 && $st[0][0] eq 'P') {
@@ -401,9 +399,31 @@ sub apply_change {
 	} else {
 		$res = (@st > 0 && $st[0][0] eq 'A' ? 1 : 0);
 	}
+	_unlock_request($request_id);
+	return $res;
+}
+
+# _lock_request(request_id) -> 1/0, _unlock_request(request_id)
+# Session lock serializing apply_change() and _reject_request() of a
+# request; waits for the other process.
+sub _lock_request {
+	my ($request_id) = @_;
+	my @lk;
+
+	if (db_query("SELECT pg_advisory_lock(\$1, \$2)", \@lk,
+		     APPLY_LOCK_KEY, $request_id) < 0) {
+		write2log("approval: cannot lock request $request_id");
+		return 0;
+	}
+	return 1;
+}
+
+sub _unlock_request {
+	my ($request_id) = @_;
+	my @lk;
+
 	db_query("SELECT pg_advisory_unlock(\$1, \$2)", \@lk,
 		 APPLY_LOCK_KEY, $request_id);
-	return $res;
 }
 
 sub _apply_change {
@@ -453,6 +473,11 @@ sub _apply_change {
 		return 0;
 	}
 
+	# The host change and the request status in one transaction: a
+	# change applied while the request stays pending would be applied
+	# again by the next Approve.
+	db_begin();
+	db_ignore_begin_and_commit(1);
 	if ($operation eq 'A') {
 		$status = add_host($rec);
 	} elsif ($operation eq 'M') {
@@ -461,14 +486,25 @@ sub _apply_change {
 	} else {
 		$status = delete_host($host_id);
 	}
+	db_ignore_begin_and_commit(0);
 
+	my $err;
 	if ($status < 0) {
-		write2log("approval: apply failed for request $request_id (status $status)");
-		_audit($request_id, undef, 'system', 'X', undef, "Apply failed with error code $status");
+		$err = "Apply failed with error code $status";
+	} elsif (db_exec("UPDATE dns_change_requests SET status = 'A' " .
+			 "WHERE id = " . $request_id) < 0) {
+		$err = 'Apply failed: cannot update the request status';
+	}
+	if (defined $err) {
+		db_rollback();
+	} elsif (db_commit() < 0) {
+		$err = 'Apply failed: ' . db_lasterrormsg();
+	}
+	if (defined $err) {
+		write2log("approval: $err (request $request_id)");
+		_audit($request_id, undef, 'system', 'X', undef, $err);
 		return 0;
 	}
-
-	db_exec("UPDATE dns_change_requests SET status = 'A' WHERE id = " . $request_id);
 	_audit($request_id, undef, 'system', 'P', undef, 'Applied');
 	_send_decision_email($request_id, 'A');
 	return 1;
@@ -548,37 +584,6 @@ sub _advance_or_apply {
 	return ('error', 'Failed to apply change');
 }
 
-# _level_approved(request_id, level_id, level_type) -> 1/0
-# 1 when the decisions recorded at the level approve the request (the
-# rules of record_approval_decision_web()): no rejection, and one
-# approval at an OR level, every approver at an AND level, or a
-# superuser's approval.
-sub _level_approved {
-	my ($request_id, $level_id, $level_type) = @_;
-	my (@all, $pending, $approved, $su_approved);
-
-	return 0 if (db_query("SELECT a.decision, " .
-			      "CASE WHEN u.superuser THEN 1 ELSE 0 END " .
-			      "FROM dns_change_approvals a " .
-			      "LEFT JOIN users u ON u.id = a.user_id " .
-			      "WHERE a.request_id = \$1 AND a.level_id = \$2",
-			      \@all, $request_id, $level_id) < 0);
-	$pending = $approved = $su_approved = 0;
-	for my $r (@all) {
-		my ($d, $su) = @$r;
-		if (!defined $d || $d eq '') {
-			$pending++;
-		} elsif ($d eq 'R') {
-			return 0;
-		} elsif ($d eq 'A') {
-			$approved++;
-			$su_approved++ if ($su);
-		}
-	}
-	return 0 unless ($approved > 0);
-	return ($level_type eq 'O' || $pending == 0 || $su_approved > 0 ? 1 : 0);
-}
-
 # _retry_or_close(request_id, level_order, user_id, decision, reason)
 # For an approved request still pending because applying it failed:
 # 'A' applies it again, 'R' rejects (closes) it.
@@ -602,27 +607,35 @@ sub _retry_or_close {
 }
 
 # request_apply_failed(request_id) -> 1/0
-# 1 when the request is pending although nothing more is needed to
-# approve it: applying the change failed. Approve (see
+# 1 when applying the approved change failed and nothing happened since:
+# the request is pending and its last event (other than an email) is an
+# error ('X', written by apply_change()). Approve (see
 # record_approval_decision_web()) tries again, Reject closes it.
 sub request_apply_failed {
 	my ($request_id) = @_;
-	my (@rq, @lv);
+	my @q;
 
 	return 0 unless ($request_id =~ /^\d+\z/ && $request_id > 0);
-	db_query("SELECT policy_id, current_level, status " .
-		 "FROM dns_change_requests WHERE id = \$1", \@rq, $request_id);
-	return 0 unless (@rq > 0 && $rq[0][2] eq 'P');
-	db_query("SELECT id, level_type FROM approval_levels " .
-		 "WHERE policy_id = \$1 AND level_order = \$2", \@lv,
-		 $rq[0][0], $rq[0][1]);
-	return 1 if (@lv == 0);
-	return _level_approved($request_id, $lv[0][0], $lv[0][1]);
+	return 0 if (db_query("SELECT r.status, " .
+			      "(SELECT l.event FROM dns_change_audit_log l " .
+			      "WHERE l.request_id = r.id AND l.event <> 'E' " .
+			      "ORDER BY l.id DESC LIMIT 1) " .
+			      "FROM dns_change_requests r WHERE r.id = \$1",
+			      \@q, $request_id) < 0);
+	return (@q > 0 && $q[0][0] eq 'P' &&
+		defined $q[0][1] && $q[0][1] eq 'X' ? 1 : 0);
 }
 
 sub _reject_request {
 	my ($request_id, $reason, $user_id, $user_name) = @_;
-	db_exec("UPDATE dns_change_requests SET status = 'R' WHERE id = " . $request_id);
+	my $res;
+
+	# not while the change is being applied, and only a pending request
+	return ('error', 'Request is busy, try again') unless (_lock_request($request_id));
+	$res = db_exec("UPDATE dns_change_requests SET status = 'R' " .
+		       "WHERE id = " . $request_id . " AND status = 'P'");
+	_unlock_request($request_id);
+	return ('error', 'Request is no longer pending') unless ($res > 0);
 	_audit($request_id, $user_id, $user_name, 'R', undef, $reason);
 	_send_decision_email($request_id, 'R');
 	return ('rejected', 'Request rejected');

@@ -80,14 +80,16 @@ sub field {
 sub status_of { field("SELECT status FROM dns_change_requests WHERE id=$_[0]") }
 sub info_of   { field("SELECT info FROM hosts WHERE id=$hostid") }
 
-# update_host() as seen by Sauron::Approval; failing makes apply fail
+# update_host() as seen by Sauron::Approval; $fail_apply 1 makes it
+# fail, 2 makes it change the host and fail afterwards
 my $fail_apply = 0;
 {
     no warnings 'redefine';
     my $real = \&Sauron::Approval::update_host;
     *Sauron::Approval::update_host = sub {
-        return -99 if ($fail_apply);
-        return $real->(@_);
+        return -99 if ($fail_apply == 1);
+        my $res = $real->(@_);
+        return ($fail_apply == 2 ? -98 : $res);
     };
 }
 
@@ -190,6 +192,35 @@ subtest 'no approval level: superuser applies again' => sub {
     is($st, 'ok', 'superuser applies it again') or diag($msg);
     is(status_of($req), 'A', 'request approved');
     is(info_of(), 'nolevel', 'change applied');
+};
+
+subtest 'a change applied before the failure is rolled back' => sub {
+    my $req = submit_modify($polid, 'half-done');
+    as_user($approver);
+    $fail_apply = 2;
+    my ($st) = record_approval_decision_web($req, $approver, 'A', 'ok');
+    $fail_apply = 0;
+    is($st, 'error', 'apply fails');
+    is(info_of(), 'nolevel', 'host change rolled back');
+    is(status_of($req), 'P', 'request pending');
+    is(request_apply_failed($req), 1, 'request is marked as failed');
+    ($st) = record_approval_decision_web($req, $approver, 'R', 'close');
+    is($st, 'rejected', 'closed');
+    ($st) = record_approval_decision_web($req, $approver, 'R', 'again');
+    is($st, 'error', 'a closed request takes no more decisions');
+};
+
+subtest 'no failed apply: missing level is not a failure' => sub {
+    my $req = submit_modify($polid, 'level-gone');
+    # the level of the request disappears (deleted or renumbered)
+    db_exec("UPDATE dns_change_requests SET current_level=5 WHERE id=$req");
+    is(request_apply_failed($req), 0, 'not marked as failed');
+    as_user($other, 1);
+    my ($st, $msg) = record_approval_decision_web($req, $other, 'A', 'x');
+    is($st, 'error', 'superuser cannot apply it');
+    like($msg, qr/Level not found/, '... level not found');
+    is(status_of($req), 'P', 'request pending');
+    is(info_of(), 'nolevel', 'change not applied');
 };
 
 cleanup();
