@@ -643,12 +643,38 @@ sub _retry_or_close {
 	return _reject_request($request_id, $reason, $user_id, $user_name)
 	  if ($decision eq 'R');
 
+	# The change is the record submitted back then: do not apply it over
+	# a host changed since (by hand or by another request).
+	my $changed = _host_changed_since_submission($request_id);
+	return ('error', 'The host has changed since the request was ' .
+		'submitted. Reject this request and submit the change again.')
+	  if ($changed);
+
 	_audit($request_id, $user_id, $user_name, 'A', $level_order,
 	       'Apply again: ' . (defined $reason ? $reason : ''));
 	# the request was approved: only apply it, a level added since then
 	# does not apply to it
 	return ('ok', 'Applied') if (apply_change($request_id));
 	return ('error', 'Failed to apply change');
+}
+
+# _host_changed_since_submission(request_id) -> 1/0
+# 1 when the host of a Modify or Delete request was modified after the
+# request copied it (original_data, a get_host() record with mdate).
+sub _host_changed_since_submission {
+	my ($request_id) = @_;
+	my (@rq, @h);
+
+	db_query("SELECT operation, host_id, original_data " .
+		 "FROM dns_change_requests WHERE id = \$1", \@rq, $request_id);
+	return 0 unless (@rq > 0 && $rq[0][0] =~ /^[MD]$/ && $rq[0][1] > 0);
+	my $orig = _deserialize($rq[0][2]);
+	return 0 unless (ref($orig) eq 'HASH' && defined $orig->{mdate} &&
+			 $orig->{mdate} =~ /^\d+\z/);
+	db_query("SELECT mdate FROM hosts WHERE id = \$1", \@h, $rq[0][1]);
+	# a deleted host: applying fails and says so
+	return 0 unless (@h > 0 && defined $h[0][0]);
+	return ($h[0][0] != $orig->{mdate} ? 1 : 0);
 }
 
 # request_apply_failed(request_id) -> 1/0

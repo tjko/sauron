@@ -282,6 +282,24 @@ subtest 'a decision does not wait for another one' => sub {
     is($st, 'ok', 'decision taken after the other session ended') or diag($msg);
 };
 
+subtest 'no retry over a host changed since the submission' => sub {
+    db_exec("UPDATE hosts SET mdate=1000 WHERE id=$hostid");
+    my $req = submit_modify($polid, 'stale');
+    as_user($approver);
+    $fail_apply = 1;
+    record_approval_decision_web($req, $approver, 'A', 'ok');
+    $fail_apply = 0;
+    # someone edits the host meanwhile
+    db_exec("UPDATE hosts SET info='edited', mdate=2000 WHERE id=$hostid");
+    my ($st, $msg) = record_approval_decision_web($req, $approver, 'A', 'again');
+    is($st, 'error', 'retry refused');
+    like($msg, qr/host has changed/, '... host changed');
+    is(info_of(), 'edited', 'the newer edit is kept');
+    is(request_apply_failed($req), 1, 'still marked as failed');
+    ($st) = record_approval_decision_web($req, $approver, 'R', 'outdated');
+    is($st, 'rejected', 'the request can be closed');
+};
+
 subtest 'no failed apply: missing level is not a failure' => sub {
     my $before = info_of();
     my $req = submit_modify($polid, 'level-gone');
