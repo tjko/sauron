@@ -1341,7 +1341,14 @@ sub _show_request {
 
 	# Display approval buttons only if request is pending AND current user is an approver
 	if ($status eq 'P') {
+		my $apply_failed = request_apply_failed($req_id);
+		if ($apply_failed) {
+			alert1('The request is approved, but applying the change failed (see the Audit Log).');
+		}
 		if (_is_user_approver_for_request($req_id)) {
+			print p('<b>Approve</b> tries to apply the change again, ' .
+				'<b>Reject</b> closes the request.')
+			  if ($apply_failed);
 			print start_form(-method=>'POST', -action=>$selfurl),
 			      hidden(-name=>'menu', -value=>'approvals', -override=>1),
 			      hidden(-name=>'sub', -value=>'approve_action', -override=>1),
@@ -1457,8 +1464,8 @@ sub _process_approval_action {
 	my ($status, $msg) = record_approval_decision_web($req_id, $user_id, $decision_code, $reason);
 	
 	# Display result
-	success1('Approval decision recorded.');
 	if ($status eq 'ok' || $status eq 'pending' || $status eq 'rejected' || $status eq 'approved') {
+		success1('Approval decision recorded.');
 		print p("Your decision: <strong>" . ($decision_code eq 'A' ? 'APPROVED' : 'REJECTED') . "</strong>");
 		if (defined $reason && $reason ne '') {
 			print p("Reason: " . encode_entities($reason));
