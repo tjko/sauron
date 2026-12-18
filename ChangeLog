@@ -1,5 +1,14 @@
 0.9.0 (beta)
 
+	- Approval workflow: an approved request whose change could not be
+	  applied stayed pending for ever, as every approver had already
+	  decided. Its page now says that applying failed; Approve tries to
+	  apply it again and Reject closes it. A request without approval
+	  levels that failed at submission can be applied again or closed
+	  by a superuser. A request that is no longer pending takes no
+	  decisions, and two approvers deciding at once no longer apply
+	  the change twice [svamberg]
+
 	- db_commit() returns 0 on success and -1 when the changes were not
 	  committed, with both database backends. With DB-DBI.pm it
 	  returned 1 on success and also when PostgreSQL rolled the
