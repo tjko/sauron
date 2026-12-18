@@ -401,6 +401,8 @@ sub _record_approval_decision_web {
 # apply_change(request_id) -> 1/0
 # Applies a pending request. One apply at a time per request: two
 # approvers deciding at once must not apply the change twice.
+# Runs its own transaction: do not call it inside db_begin() or with
+# db_ignore_begin_and_commit(1).
 # Returns 1 when the request is (or already was) applied.
 sub apply_change {
 	my ($request_id) = @_;
@@ -618,8 +620,8 @@ sub _retry_or_close {
 
 	_audit($request_id, $user_id, $user_name, 'A', $level_order,
 	       'Apply again: ' . (defined $reason ? $reason : ''));
-	return _advance_or_apply($request_id, $level_order)
-	  if (defined $level_order);
+	# the request was approved: only apply it, a level added since then
+	# does not apply to it
 	return ('ok', 'Applied') if (apply_change($request_id));
 	return ('error', 'Failed to apply change');
 }

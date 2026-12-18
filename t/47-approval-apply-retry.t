@@ -53,6 +53,7 @@ my $other    = 970005;
 my $polid    = 970006;   # one AND level, $approver
 my $levelid  = 970007;
 my $pol0     = 970008;   # no levels: applied at submission
+my $level2   = 970009;   # added after a failed apply
 
 sub cleanup {
     my $rq = "SELECT id FROM dns_change_requests WHERE zone_id=$zoneid";
@@ -60,7 +61,7 @@ sub cleanup {
     db_exec("DELETE FROM dns_change_approvals WHERE request_id IN ($rq)");
     db_exec("DELETE FROM dns_change_requests WHERE zone_id=$zoneid");
     db_exec("DELETE FROM approval_level_approvers WHERE level_id=$levelid");
-    db_exec("DELETE FROM approval_levels WHERE id=$levelid");
+    db_exec("DELETE FROM approval_levels WHERE id IN ($levelid,$level2)");
     db_exec("DELETE FROM approval_policies WHERE id IN ($polid,$pol0)");
     db_exec("DELETE FROM a_entries WHERE host IN " .
             "(SELECT id FROM hosts WHERE zone=$zoneid)");
@@ -225,6 +226,21 @@ subtest 'a retry that could not run keeps the request failed' => sub {
     my ($st) = record_approval_decision_web($req, $approver, 'A', 'again');
     is($st, 'ok', 'Approve applies it');
     is(info_of(), 'not-run', 'change applied');
+};
+
+subtest 'a level added after the failure does not apply' => sub {
+    my $req = submit_modify($polid, 'late-level');
+    as_user($approver);
+    $fail_apply = 1;
+    record_approval_decision_web($req, $approver, 'A', 'ok');
+    $fail_apply = 0;
+    db_exec("INSERT INTO approval_levels (id,policy_id,level_order,level_type,name) " .
+            "VALUES ($level2,$polid,2,'A','level 2')");
+    my ($st, $msg) = record_approval_decision_web($req, $approver, 'A', 'again');
+    is($st, 'ok', 'Approve applies it') or diag($msg);
+    is(status_of($req), 'A', 'request approved, not moved to level 2');
+    is(info_of(), 'late-level', 'change applied');
+    db_exec("DELETE FROM approval_levels WHERE id=$level2");
 };
 
 subtest 'no failed apply: missing level is not a failure' => sub {
