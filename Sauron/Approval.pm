@@ -654,7 +654,10 @@ sub _reject_request {
 	# not while the change is being applied, and only a pending request
 	return ('error', 'Request is busy, try again') unless (_lock_request($request_id));
 	$res = db_exec("UPDATE dns_change_requests SET status = 'R' " .
-		       "WHERE id = " . $request_id . " AND status = 'P'");
+		       "WHERE id = " . $request_id . " AND status = 'P' " .
+		       # RETURNING: both backends count the rows (DB-Pg
+		       # returns 0 for a plain UPDATE)
+		       "RETURNING id");
 	_unlock_request($request_id);
 	return ('error', 'Request is no longer pending') unless ($res > 0);
 	_audit($request_id, $user_id, $user_name, 'R', undef, $reason);
