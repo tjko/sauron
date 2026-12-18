@@ -262,6 +262,26 @@ subtest 'a level added after the failure does not apply' => sub {
     db_exec("DELETE FROM approval_levels WHERE id=$level2");
 };
 
+subtest 'a decision does not wait for another one' => sub {
+    my $req = submit_modify($polid, 'busy');
+    # another session (approver) holds the request
+    require DBI;
+    my $other_dbh = DBI->connect($DB_DSN, $DB_USER, $DB_PASSWORD,
+                                 { PrintError => 0 });
+    ok($other_dbh, 'second connection') or return;
+    $other_dbh->do("SELECT pg_advisory_lock(" .
+                   Sauron::Approval::APPLY_LOCK_KEY() . ", $req)");
+    as_user($approver);
+    my $t0 = time();
+    my ($st, $msg) = record_approval_decision_web($req, $approver, 'A', 'ok');
+    is($st, 'error', 'decision refused');
+    like($msg, qr/busy/, '... request is busy');
+    cmp_ok(time() - $t0, '<', 5, '... without waiting');
+    $other_dbh->disconnect();
+    ($st, $msg) = record_approval_decision_web($req, $approver, 'A', 'ok');
+    is($st, 'ok', 'decision taken after the other session ended') or diag($msg);
+};
+
 subtest 'no failed apply: missing level is not a failure' => sub {
     my $before = info_of();
     my $req = submit_modify($polid, 'level-gone');

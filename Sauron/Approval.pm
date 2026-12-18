@@ -255,8 +255,9 @@ sub record_approval_decision_web {
 
 	return ('error', 'Invalid request ID')
 	  unless (defined $request_id && $request_id =~ /^\d+\z/ && $request_id > 0);
+	# do not wait: another approver's apply may take long (e-mails)
 	return ('error', 'Request is busy, try again')
-	  unless (_lock_request($request_id));
+	  unless (_lock_request($request_id, 1));
 	@res = _record_approval_decision_web($request_id, $user_id, $decision,
 					     $reason);
 	_unlock_request($request_id);
@@ -432,18 +433,22 @@ sub apply_change {
 
 # _lock_request(request_id) -> 1/0, _unlock_request(request_id)
 # Session lock serializing decisions, apply_change() and
-# _reject_request() of a request; waits for the other process. The
+# _reject_request() of a request; waits for the other process, or with
+# nowait returns 0 when another process holds the lock. The
 # lock may be taken again by its holder (nested calls), each
 # _lock_request() needs its _unlock_request().
 sub _lock_request {
-	my ($request_id) = @_;
+	my ($request_id, $nowait) = @_;
 	my @lk;
 
-	if (db_query("SELECT pg_advisory_lock(\$1, \$2)", \@lk,
+	if (db_query("SELECT " . ($nowait ? "pg_try_advisory_lock" :
+				  "pg_advisory_lock") . "(\$1, \$2)", \@lk,
 		     APPLY_LOCK_KEY, $request_id) < 0) {
 		write2log("approval: cannot lock request $request_id");
 		return 0;
 	}
+	# pg_try_advisory_lock(): false when another session holds it
+	return 0 if ($nowait && !(@lk > 0 && $lk[0][0] && $lk[0][0] ne 'f'));
 	return 1;
 }
 
