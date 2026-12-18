@@ -409,10 +409,19 @@ sub apply_change {
 	my (@st, $res);
 
 	return 0 unless ($request_id =~ /^\d+\z/ && $request_id > 0);
-	return 0 unless (_lock_request($request_id));
-	db_query("SELECT status FROM dns_change_requests WHERE id = \$1",
-		 \@st, $request_id);
-	if (@st > 0 && $st[0][0] eq 'P') {
+	# A failure leaves an 'X' event, so that the request counts as
+	# failed (request_apply_failed()) and can be applied again.
+	unless (_lock_request($request_id)) {
+		_audit($request_id, undef, 'system', 'X', undef,
+		       'Apply failed: cannot lock the request');
+		return 0;
+	}
+	if (db_query("SELECT status FROM dns_change_requests WHERE id = \$1",
+		     \@st, $request_id) < 0) {
+		_audit($request_id, undef, 'system', 'X', undef,
+		       'Apply failed: database error');
+		$res = 0;
+	} elsif (@st > 0 && $st[0][0] eq 'P') {
 		$res = _apply_change($request_id);
 	} else {
 		$res = (@st > 0 && $st[0][0] eq 'A' ? 1 : 0);
@@ -454,7 +463,11 @@ sub _apply_change {
 
 	db_query("SELECT requestor_id, operation, host_id, change_data, original_data, zone_id " .
 		 "FROM dns_change_requests WHERE id = \$1", \@rq, $request_id);
-	return 0 unless (@rq > 0);
+	unless (@rq > 0) {
+		_audit($request_id, undef, 'system', 'X', undef,
+		       'Apply failed: cannot read the request');
+		return 0;
+	}
 	($requestor_id, $operation, $host_id, $change_data, $original_data, $zone_id) = @{$rq[0]};
 
 	db_query("SELECT username FROM users WHERE id = \$1", \@usr, $requestor_id);
