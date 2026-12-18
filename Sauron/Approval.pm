@@ -247,7 +247,23 @@ sub record_decision {
 
 # record_approval_decision_web(request_id, user_id, decision, reason) -> (status, message)
 # Web-based approval without tokens - user must be logged in and authorized
+# Decisions on a request are taken one at a time (the lock of
+# apply_change()), so a decision racing an apply sees the new status.
 sub record_approval_decision_web {
+	my ($request_id, $user_id, $decision, $reason) = @_;
+	my @res;
+
+	return ('error', 'Invalid request ID')
+	  unless (defined $request_id && $request_id =~ /^\d+\z/ && $request_id > 0);
+	return ('error', 'Request is busy, try again')
+	  unless (_lock_request($request_id));
+	@res = _record_approval_decision_web($request_id, $user_id, $decision,
+					     $reason);
+	_unlock_request($request_id);
+	return @res;
+}
+
+sub _record_approval_decision_web {
 	my ($request_id, $user_id, $decision, $reason) = @_;
 	my (@rq, @req, @lv, @all);
 	my ($policy_id, $current_level, $level_id, $level_order, $level_type);
@@ -404,8 +420,10 @@ sub apply_change {
 }
 
 # _lock_request(request_id) -> 1/0, _unlock_request(request_id)
-# Session lock serializing apply_change() and _reject_request() of a
-# request; waits for the other process.
+# Session lock serializing decisions, apply_change() and
+# _reject_request() of a request; waits for the other process. The
+# lock may be taken again by its holder (nested calls), each
+# _lock_request() needs its _unlock_request().
 sub _lock_request {
 	my ($request_id) = @_;
 	my @lk;
@@ -608,8 +626,9 @@ sub _retry_or_close {
 
 # request_apply_failed(request_id) -> 1/0
 # 1 when applying the approved change failed and nothing happened since:
-# the request is pending and its last event (other than an email) is an
-# error ('X', written by apply_change()). Approve (see
+# the request is pending and its last event (other than an email or a
+# retry, which ends with 'X' or 'P' unless it could not run at all) is
+# an error ('X', written by apply_change()). Approve (see
 # record_approval_decision_web()) tries again, Reject closes it.
 sub request_apply_failed {
 	my ($request_id) = @_;
@@ -619,6 +638,8 @@ sub request_apply_failed {
 	return 0 if (db_query("SELECT r.status, " .
 			      "(SELECT l.event FROM dns_change_audit_log l " .
 			      "WHERE l.request_id = r.id AND l.event <> 'E' " .
+			      "AND NOT (l.event = 'A' AND " .
+			      "l.message LIKE 'Apply again:%') " .
 			      "ORDER BY l.id DESC LIMIT 1) " .
 			      "FROM dns_change_requests r WHERE r.id = \$1",
 			      \@q, $request_id) < 0);

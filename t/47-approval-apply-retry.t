@@ -210,7 +210,25 @@ subtest 'a change applied before the failure is rolled back' => sub {
     is($st, 'error', 'a closed request takes no more decisions');
 };
 
+subtest 'a retry that could not run keeps the request failed' => sub {
+    my $req = submit_modify($polid, 'not-run');
+    as_user($approver);
+    $fail_apply = 1;
+    record_approval_decision_web($req, $approver, 'A', 'ok');
+    $fail_apply = 0;
+    # the retry's audit entry with no outcome after it (apply_change()
+    # failed before writing one, e.g. on a lock error)
+    db_exec("INSERT INTO dns_change_audit_log " .
+            "(request_id,user_id,user_name,event,message) " .
+            "VALUES ($req,$approver,'retry-approver','A','Apply again: x')");
+    is(request_apply_failed($req), 1, 'still marked as failed');
+    my ($st) = record_approval_decision_web($req, $approver, 'A', 'again');
+    is($st, 'ok', 'Approve applies it');
+    is(info_of(), 'not-run', 'change applied');
+};
+
 subtest 'no failed apply: missing level is not a failure' => sub {
+    my $before = info_of();
     my $req = submit_modify($polid, 'level-gone');
     # the level of the request disappears (deleted or renumbered)
     db_exec("UPDATE dns_change_requests SET current_level=5 WHERE id=$req");
@@ -220,7 +238,7 @@ subtest 'no failed apply: missing level is not a failure' => sub {
     is($st, 'error', 'superuser cannot apply it');
     like($msg, qr/Level not found/, '... level not found');
     is(status_of($req), 'P', 'request pending');
-    is(info_of(), 'nolevel', 'change not applied');
+    is(info_of(), $before, 'change not applied');
 };
 
 cleanup();
