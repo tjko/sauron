@@ -223,7 +223,7 @@ subtest 'an apply that dies is rolled back and can be retried' => sub {
     is(info_of(), $before, 'host change rolled back');
     is(request_apply_failed($req), 1, 'request is marked as failed');
     like(field("SELECT message FROM dns_change_audit_log WHERE request_id=$req " .
-               "ORDER BY id DESC LIMIT 1"), qr/update_host died/,
+               "ORDER BY id DESC LIMIT 1"), qr/internal error/,
          'error in the audit log');
     ($st) = record_approval_decision_web($req, $approver, 'A', 'again');
     is($st, 'ok', 'retry applies it (transaction and lock released)');

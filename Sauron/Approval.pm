@@ -531,9 +531,11 @@ sub _apply_change {
 
 	my $err;
 	if ($died) {
+		# the die message (file paths) only to the log
 		my $msg = $@;
 		$msg =~ s/\s+\z//;
-		$err = "Apply failed: $msg";
+		write2log("approval: apply died for request $request_id: $msg");
+		$err = 'Apply failed: internal error';
 	} elsif ($status < 0) {
 		$err = "Apply failed with error code $status";
 	} elsif (db_exec("UPDATE dns_change_requests SET status = 'A' " .
