@@ -511,18 +511,25 @@ sub _apply_change {
 	# again by the next Approve.
 	db_begin();
 	db_ignore_begin_and_commit(1);
-	if ($operation eq 'A') {
-		$status = add_host($rec);
-	} elsif ($operation eq 'M') {
-		$rec->{id} = $host_id if ($host_id > 0 && !defined $rec->{id});
-		$status = update_host($rec);
-	} else {
-		$status = delete_host($host_id);
-	}
+	my $died = !eval {
+		if ($operation eq 'A') {
+			$status = add_host($rec);
+		} elsif ($operation eq 'M') {
+			$rec->{id} = $host_id if ($host_id > 0 && !defined $rec->{id});
+			$status = update_host($rec);
+		} else {
+			$status = delete_host($host_id);
+		}
+		1;
+	};
 	db_ignore_begin_and_commit(0);
 
 	my $err;
-	if ($status < 0) {
+	if ($died) {
+		my $msg = $@;
+		$msg =~ s/\s+\z//;
+		$err = "Apply failed: $msg";
+	} elsif ($status < 0) {
 		$err = "Apply failed with error code $status";
 	} elsif (db_exec("UPDATE dns_change_requests SET status = 'A' " .
 			 "WHERE id = " . $request_id) < 0) {

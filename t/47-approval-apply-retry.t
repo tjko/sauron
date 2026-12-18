@@ -82,7 +82,7 @@ sub status_of { field("SELECT status FROM dns_change_requests WHERE id=$_[0]") }
 sub info_of   { field("SELECT info FROM hosts WHERE id=$hostid") }
 
 # update_host() as seen by Sauron::Approval; $fail_apply 1 makes it
-# fail, 2 makes it change the host and fail afterwards
+# fail, 2 makes it change the host and fail afterwards, 3 die afterwards
 my $fail_apply = 0;
 {
     no warnings 'redefine';
@@ -90,6 +90,7 @@ my $fail_apply = 0;
     *Sauron::Approval::update_host = sub {
         return -99 if ($fail_apply == 1);
         my $res = $real->(@_);
+        die "update_host died\n" if ($fail_apply == 3);
         return ($fail_apply == 2 ? -98 : $res);
     };
 }
@@ -209,6 +210,24 @@ subtest 'a change applied before the failure is rolled back' => sub {
     is($st, 'rejected', 'closed');
     ($st) = record_approval_decision_web($req, $approver, 'R', 'again');
     is($st, 'error', 'a closed request takes no more decisions');
+};
+
+subtest 'an apply that dies is rolled back and can be retried' => sub {
+    my $before = info_of();
+    my $req = submit_modify($polid, 'after-die');
+    as_user($approver);
+    $fail_apply = 3;
+    my ($st) = record_approval_decision_web($req, $approver, 'A', 'ok');
+    $fail_apply = 0;
+    is($st, 'error', 'apply fails');
+    is(info_of(), $before, 'host change rolled back');
+    is(request_apply_failed($req), 1, 'request is marked as failed');
+    like(field("SELECT message FROM dns_change_audit_log WHERE request_id=$req " .
+               "ORDER BY id DESC LIMIT 1"), qr/update_host died/,
+         'error in the audit log');
+    ($st) = record_approval_decision_web($req, $approver, 'A', 'again');
+    is($st, 'ok', 'retry applies it (transaction and lock released)');
+    is(info_of(), 'after-die', 'change applied');
 };
 
 subtest 'a retry that could not run keeps the request failed' => sub {
