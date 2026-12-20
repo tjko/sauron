@@ -81,13 +81,28 @@ sub field {
 sub status_of { field("SELECT status FROM dns_change_requests WHERE id=$_[0]") }
 sub info_of   { field("SELECT info FROM hosts WHERE id=$hostid") }
 
-# update_host() as seen by Sauron::Approval; $fail_apply 1 makes it
-# fail, 2 makes it change the host and fail afterwards, 3 die afterwards
-my $fail_apply = 0;
+# db_query() as seen by Sauron::Approval; a query matching $fail_query
+# fails
+my $fail_query;
 {
-    no warnings 'redefine';
+    no warnings qw(redefine prototype);
+    my $real = \&Sauron::Approval::db_query;
+    *Sauron::Approval::db_query = sub {
+        return -1 if (defined $fail_query && $_[0] =~ $fail_query);
+        return $real->(@_);
+    };
+}
+
+# update_host() as seen by Sauron::Approval; $fail_apply 1 makes it
+# fail, 2 makes it change the host and fail afterwards, 3 die afterwards;
+# $during_apply runs first (inside the apply transaction)
+my $fail_apply = 0;
+my $during_apply;
+{
+    no warnings qw(redefine prototype);
     my $real = \&Sauron::Approval::update_host;
     *Sauron::Approval::update_host = sub {
+        $during_apply->() if ($during_apply);
         return -99 if ($fail_apply == 1);
         my $res = $real->(@_);
         die "update_host died\n" if ($fail_apply == 3);
@@ -312,6 +327,61 @@ subtest 'no retry over a host first modified after the submission' => sub {
     is($st, 'error', 'retry refused');
     is(info_of(), 'edited2', 'the newer edit is kept');
     record_approval_decision_web($req, $approver, 'R', 'outdated');
+};
+
+subtest 'host changed just before the apply: checked under a lock' => sub {
+    db_exec("UPDATE hosts SET mdate=4000 WHERE id=$hostid");
+    my $req = submit_modify($polid, 'stale3');
+    as_user($approver);
+    $fail_apply = 1;
+    record_approval_decision_web($req, $approver, 'A', 'ok');
+    $fail_apply = 0;
+    # the edit lands after the check of _retry_or_close()
+    db_exec("UPDATE hosts SET info='edited3', mdate=5000 WHERE id=$hostid");
+    is(apply_change($req, 1), 0, 'apply refused');
+    is(info_of(), 'edited3', 'the newer edit is kept');
+    like(field("SELECT message FROM dns_change_audit_log " .
+               "WHERE request_id=$req ORDER BY id DESC LIMIT 1"),
+         qr/host has changed/, '... audit says why');
+    is(request_apply_failed($req), 1, 'still marked as failed');
+
+    # the host row is locked while the change is applied
+    db_exec("UPDATE hosts SET mdate=4000 WHERE id=$hostid");
+    require DBI;
+    my $other_dbh = DBI->connect($DB_DSN, $DB_USER, $DB_PASSWORD,
+                                 { PrintError => 0 });
+    ok($other_dbh, 'second connection') or return;
+    $other_dbh->do("SET lock_timeout = '200ms'");
+    my $edited;
+    $during_apply = sub {
+        $edited = $other_dbh->do("UPDATE hosts SET info='race' " .
+                                 "WHERE id=$hostid");
+    };
+    my ($st, $msg) = record_approval_decision_web($req, $approver, 'A', 'again');
+    $during_apply = undef;
+    $other_dbh->disconnect();
+    is($st, 'ok', 'retry applied') or diag($msg);
+    ok(!$edited, 'an edit meanwhile waits for the host row');
+    is(info_of(), 'stale3', 'the change is applied');
+};
+
+subtest 'no retry when the host cannot be checked' => sub {
+    db_exec("UPDATE hosts SET mdate=6000 WHERE id=$hostid");
+    my $req = submit_modify($polid, 'unchecked');
+    as_user($approver);
+    $fail_apply = 1;
+    record_approval_decision_web($req, $approver, 'A', 'ok');
+    $fail_apply = 0;
+    my $before = info_of();
+    $fail_query = qr/SELECT mdate FROM hosts/;
+    my ($st, $msg) = record_approval_decision_web($req, $approver, 'A', 'again');
+    is($st, 'error', 'retry refused');
+    like($msg, qr/Cannot check the host/, '... cannot check');
+    is(apply_change($req, 1), 0, 'apply refused');
+    $fail_query = undef;
+    is(info_of(), $before, 'change not applied');
+    is(request_apply_failed($req), 1, 'still marked as failed');
+    record_approval_decision_web($req, $approver, 'R', 'unchecked');
 };
 
 subtest 'no failed apply: missing level is not a failure' => sub {

@@ -399,14 +399,15 @@ sub _record_approval_decision_web {
 }
 
 
-# apply_change(request_id) -> 1/0
-# Applies a pending request. One apply at a time per request: two
+# apply_change(request_id[, check_host]) -> 1/0
+# Applies a pending request; with check_host not over a host changed
+# since the submission (see _host_changed_since_submission()). One apply at a time per request: two
 # approvers deciding at once must not apply the change twice.
 # Runs its own transaction: do not call it inside db_begin() or with
 # db_ignore_begin_and_commit(1).
 # Returns 1 when the request is (or already was) applied.
 sub apply_change {
-	my ($request_id) = @_;
+	my ($request_id, $check_host) = @_;
 	my (@st, $res);
 
 	return 0 unless ($request_id =~ /^\d+\z/ && $request_id > 0);
@@ -423,7 +424,7 @@ sub apply_change {
 		       'Apply failed: database error');
 		$res = 0;
 	} elsif (@st > 0 && $st[0][0] eq 'P') {
-		$res = _apply_change($request_id);
+		$res = _apply_change($request_id, $check_host);
 	} else {
 		$res = (@st > 0 && $st[0][0] eq 'A' ? 1 : 0);
 	}
@@ -461,7 +462,7 @@ sub _unlock_request {
 }
 
 sub _apply_change {
-	my ($request_id) = @_;
+	my ($request_id, $check_host) = @_;
 	my (@rq, @usr, @srv);
 	my ($operation, $host_id, $change_data, $original_data, $requestor_id, $zone_id);
 	my ($requestor_name, $status, $conflict_msg, $check_failed);
@@ -515,22 +516,35 @@ sub _apply_change {
 	# change applied while the request stays pending would be applied
 	# again by the next Approve.
 	db_begin();
-	db_ignore_begin_and_commit(1);
-	my $died = !eval {
-		if ($operation eq 'A') {
-			$status = add_host($rec);
-		} elsif ($operation eq 'M') {
-			$rec->{id} = $host_id if ($host_id > 0 && !defined $rec->{id});
-			$status = update_host($rec);
-		} else {
-			$status = delete_host($host_id);
-		}
-		1;
-	};
-	db_ignore_begin_and_commit(0);
+	my ($err, $died);
+	if ($check_host) {
+		# the host row stays locked until the commit: an edit
+		# committed after this check waits for the change
+		my $changed = _host_changed_since_submission($request_id, 1);
+		$err = 'Apply failed: cannot check the host'
+		  if ($changed < 0);
+		$err = 'Apply failed: the host has changed since the ' .
+		  'request was submitted' if ($changed > 0);
+	}
+	unless (defined $err) {
+		db_ignore_begin_and_commit(1);
+		$died = !eval {
+			if ($operation eq 'A') {
+				$status = add_host($rec);
+			} elsif ($operation eq 'M') {
+				$rec->{id} = $host_id if ($host_id > 0 && !defined $rec->{id});
+				$status = update_host($rec);
+			} else {
+				$status = delete_host($host_id);
+			}
+			1;
+		};
+		db_ignore_begin_and_commit(0);
+	}
 
-	my $err;
-	if ($died) {
+	if (defined $err) {
+		# host check failed
+	} elsif ($died) {
 		# the die message (file paths) only to the log
 		my $msg = $@;
 		$msg =~ s/\s+\z//;
@@ -646,34 +660,44 @@ sub _retry_or_close {
 	  if ($decision eq 'R');
 
 	# The change is the record submitted back then: do not apply it over
-	# a host changed since (by hand or by another request).
+	# a host changed since (by hand or by another request). This check
+	# only gives the message; apply_change() checks again under a lock.
 	my $changed = _host_changed_since_submission($request_id);
+	return ('error', 'Cannot check the host, try again')
+	  if ($changed < 0);
 	return ('error', 'The host has changed since the request was ' .
 		'submitted. Reject this request and submit the change again.')
-	  if ($changed);
+	  if ($changed > 0);
 
 	_audit($request_id, $user_id, $user_name, 'A', $level_order,
 	       'Apply again: ' . (defined $reason ? $reason : ''));
 	# the request was approved: only apply it, a level added since then
 	# does not apply to it
-	return ('ok', 'Applied') if (apply_change($request_id));
+	return ('ok', 'Applied') if (apply_change($request_id, 1));
 	return ('error', 'Failed to apply change');
 }
 
-# _host_changed_since_submission(request_id) -> 1/0
+# _host_changed_since_submission(request_id[, lock]) -> 1/0/-1
 # 1 when the host of a Modify or Delete request was modified after the
-# request copied it (original_data, a get_host() record with mdate).
+# request copied it (original_data, a get_host() record with mdate),
+# -1 when a query failed. With lock (inside a transaction) the host row
+# stays locked (FOR UPDATE) until the transaction ends.
+# mdate has one-second resolution: an edit within the same second as
+# the copy is not seen.
 sub _host_changed_since_submission {
-	my ($request_id) = @_;
+	my ($request_id, $lock) = @_;
 	my (@rq, @h);
 
-	db_query("SELECT operation, host_id, original_data " .
-		 "FROM dns_change_requests WHERE id = \$1", \@rq, $request_id);
+	return -1 if (db_query("SELECT operation, host_id, original_data " .
+			       "FROM dns_change_requests WHERE id = \$1",
+			       \@rq, $request_id) < 0);
 	return 0 unless (@rq > 0 && $rq[0][0] =~ /^[MD]$/ && $rq[0][1] > 0);
 	my $orig = _deserialize($rq[0][2]);
 	# no copied mdate key: data not from get_host(), nothing to compare
 	return 0 unless (ref($orig) eq 'HASH' && exists $orig->{mdate});
-	db_query("SELECT mdate FROM hosts WHERE id = \$1", \@h, $rq[0][1]);
+	return -1 if (db_query("SELECT mdate FROM hosts WHERE id = \$1" .
+			       ($lock ? " FOR UPDATE" : ""),
+			       \@h, $rq[0][1]) < 0);
 	# a deleted host: applying fails and says so
 	return 0 unless (@h > 0);
 	# mdate is NULL (empty in the copy) until the host is first modified
