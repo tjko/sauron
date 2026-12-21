@@ -29,6 +29,16 @@ $VERSION = '1.0';
 
 # pg_advisory_lock() key space of apply_change() (key 2: request id)
 use constant APPLY_LOCK_KEY => 0x5341;
+# hosts columns of get_host() written back by update_host(); compared by
+# _host_changed_since_submission(), as some changes leave mdate as it is
+# (expire-hosts, template/group deletion, delete_host() of another host).
+# Not type: Enable sets it in the copy before the request is submitted,
+# and only update_host() changes it.
+use constant HOST_CHECK_FIELDS =>
+	qw(zone domain ttl class grp alias cname_txt hinfo_hw hinfo_sw
+	   wks mx rp_mbox rp_txt router prn ether ether_alias info location
+	   dept huser model serial misc comment expiration asset_id flags
+	   email duid iaid);
 
 my %host_type_aliases = (
 	0 => ['ANY'],
@@ -682,11 +692,12 @@ sub _retry_or_close {
 # _host_changed_since_submission(request_id[, lock]) -> 1/0/-1
 # 1 when the host of a Modify or Delete request was modified or deleted
 # after the request copied it (original_data, a get_host() record with
-# mdate),
-# -1 when a query failed. With lock (inside a transaction) the host row
-# stays locked (FOR UPDATE) until the transaction ends.
-# mdate has one-second resolution: an edit within the same second as
-# the copy is not seen.
+# mdate): mdate or a field of HOST_CHECK_FIELDS differs; -1 when a query
+# failed. With lock (inside a transaction) the host row stays locked
+# (FOR UPDATE) until the transaction ends.
+# Not seen: an edit within the same second as the copy that changes
+# only the entries of the host (IPs, MX, ...); mdate has one-second
+# resolution and the entries are not compared.
 sub _host_changed_since_submission {
 	my ($request_id, $lock) = @_;
 	my (@rq, @h);
@@ -707,7 +718,17 @@ sub _host_changed_since_submission {
 	my $then = (defined $orig->{mdate} && $orig->{mdate} =~ /^\d+\z/ ?
 		    $orig->{mdate} : '');
 	my $now = (defined $h[0][0] ? $h[0][0] : '');
-	return ($now ne $then ? 1 : 0);
+	return 1 if ($now ne $then);
+
+	my %cur;
+	return -1 if (get_host($rq[0][1], \%cur) < 0);
+	foreach my $f (HOST_CHECK_FIELDS) {
+		next unless (exists $orig->{$f});
+		my $c = (defined $cur{$f} ? $cur{$f} : '');
+		my $o = (defined $orig->{$f} ? $orig->{$f} : '');
+		return 1 if ($c ne $o);
+	}
+	return 0;
 }
 
 # request_apply_failed(request_id) -> 1/0

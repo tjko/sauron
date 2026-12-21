@@ -331,6 +331,7 @@ subtest 'no retry over a host first modified after the submission' => sub {
 
 subtest 'host changed just before the apply: checked under a lock' => sub {
     db_exec("UPDATE hosts SET mdate=4000 WHERE id=$hostid");
+    my $before = info_of();
     my $req = submit_modify($polid, 'stale3');
     as_user($approver);
     $fail_apply = 1;
@@ -346,7 +347,8 @@ subtest 'host changed just before the apply: checked under a lock' => sub {
     is(request_apply_failed($req), 1, 'still marked as failed');
 
     # the host row is locked while the change is applied
-    db_exec("UPDATE hosts SET mdate=4000 WHERE id=$hostid");
+    db_exec("UPDATE hosts SET info=" . db_encode_str($before) .
+            ", mdate=4000 WHERE id=$hostid");
     require DBI;
     my $other_dbh = DBI->connect($DB_DSN, $DB_USER, $DB_PASSWORD,
                                  { PrintError => 0 });
@@ -396,6 +398,24 @@ subtest 'no failed apply: missing level is not a failure' => sub {
     like($msg, qr/Level not found/, '... level not found');
     is(status_of($req), 'P', 'request pending');
     is(info_of(), $before, 'change not applied');
+};
+
+subtest 'no retry over a host changed without a new mdate' => sub {
+    db_exec("UPDATE hosts SET mdate=8000, expiration=NULL WHERE id=$hostid");
+    my $req = submit_modify($polid, 'unexpired');
+    as_user($approver);
+    $fail_apply = 1;
+    record_approval_decision_web($req, $approver, 'A', 'ok');
+    $fail_apply = 0;
+    # expire-hosts sets the expiration only
+    db_exec("UPDATE hosts SET expiration=1 WHERE id=$hostid");
+    my ($st, $msg) = record_approval_decision_web($req, $approver, 'A', 'again');
+    is($st, 'error', 'retry refused');
+    like($msg, qr/host has changed/, '... host changed');
+    is(field("SELECT expiration FROM hosts WHERE id=$hostid"), 1,
+       'the host stays expired');
+    record_approval_decision_web($req, $approver, 'R', 'expired');
+    db_exec("UPDATE hosts SET expiration=NULL WHERE id=$hostid");
 };
 
 # last: deletes the test host

@@ -6,7 +6,7 @@
 	  apply it again and Reject closes it. A request without approval
 	  levels that failed at submission can be applied again or closed
 	  by a superuser. Applying again is refused when the host was
-	  modified since the request was submitted. The host change and
+	  modified or deleted since the request was submitted. The host change and
 	  the request status are saved together. A request that is no
 	  longer pending takes no decisions, and two approvers deciding at
 	  once no longer apply the change twice [svamberg]
