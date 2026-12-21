@@ -724,6 +724,9 @@ sub _host_changed_since_submission {
 	return -1 if (get_host($rq[0][1], \%cur) < 0);
 	foreach my $f (HOST_CHECK_FIELDS) {
 		next unless (exists $orig->{$f});
+		# a static alias gets alias from a lookup by name, which
+		# may pick another one of equal names
+		next if ($f eq 'alias' && $orig->{static_alias});
 		my $c = (defined $cur{$f} ? $cur{$f} : '');
 		my $o = (defined $orig->{$f} ? $orig->{$f} : '');
 		return 1 if ($c ne $o);

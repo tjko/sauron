@@ -292,9 +292,12 @@ subtest 'a decision does not wait for another one' => sub {
     is($st, 'error', 'decision refused');
     like($msg, qr/busy/, '... request is busy');
     cmp_ok(time() - $t0, '<', 5, '... without waiting');
+    # unlock first: disconnect() does not wait for the backend to exit
+    $other_dbh->do("SELECT pg_advisory_unlock(" .
+                   Sauron::Approval::APPLY_LOCK_KEY() . ", $req)");
     $other_dbh->disconnect();
     ($st, $msg) = record_approval_decision_web($req, $approver, 'A', 'ok');
-    is($st, 'ok', 'decision taken after the other session ended') or diag($msg);
+    is($st, 'ok', 'decision taken after the other session let go') or diag($msg);
 };
 
 subtest 'no retry over a host changed since the submission' => sub {
