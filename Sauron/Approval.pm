@@ -523,8 +523,9 @@ sub _apply_change {
 		my $changed = _host_changed_since_submission($request_id, 1);
 		$err = 'Apply failed: cannot check the host'
 		  if ($changed < 0);
-		$err = 'Apply failed: the host has changed since the ' .
-		  'request was submitted' if ($changed > 0);
+		$err = 'Apply failed: the host has changed or was ' .
+		  'deleted since the request was submitted'
+		  if ($changed > 0);
 	}
 	unless (defined $err) {
 		db_ignore_begin_and_commit(1);
@@ -665,8 +666,9 @@ sub _retry_or_close {
 	my $changed = _host_changed_since_submission($request_id);
 	return ('error', 'Cannot check the host, try again')
 	  if ($changed < 0);
-	return ('error', 'The host has changed since the request was ' .
-		'submitted. Reject this request and submit the change again.')
+	return ('error', 'The host has changed or was deleted since the ' .
+		'request was submitted. Reject this request and submit ' .
+		'the change again.')
 	  if ($changed > 0);
 
 	_audit($request_id, $user_id, $user_name, 'A', $level_order,
@@ -678,8 +680,9 @@ sub _retry_or_close {
 }
 
 # _host_changed_since_submission(request_id[, lock]) -> 1/0/-1
-# 1 when the host of a Modify or Delete request was modified after the
-# request copied it (original_data, a get_host() record with mdate),
+# 1 when the host of a Modify or Delete request was modified or deleted
+# after the request copied it (original_data, a get_host() record with
+# mdate),
 # -1 when a query failed. With lock (inside a transaction) the host row
 # stays locked (FOR UPDATE) until the transaction ends.
 # mdate has one-second resolution: an edit within the same second as
@@ -698,8 +701,8 @@ sub _host_changed_since_submission {
 	return -1 if (db_query("SELECT mdate FROM hosts WHERE id = \$1" .
 			       ($lock ? " FOR UPDATE" : ""),
 			       \@h, $rq[0][1]) < 0);
-	# a deleted host: applying fails and says so
-	return 0 unless (@h > 0);
+	# a deleted host: update_host() of zero rows would still succeed
+	return 1 unless (@h > 0);
 	# mdate is NULL (empty in the copy) until the host is first modified
 	my $then = (defined $orig->{mdate} && $orig->{mdate} =~ /^\d+\z/ ?
 		    $orig->{mdate} : '');

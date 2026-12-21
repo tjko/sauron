@@ -398,5 +398,25 @@ subtest 'no failed apply: missing level is not a failure' => sub {
     is(info_of(), $before, 'change not applied');
 };
 
+# last: deletes the test host
+subtest 'no retry over a deleted host' => sub {
+    db_exec("UPDATE hosts SET mdate=7000 WHERE id=$hostid");
+    my $req = submit_modify($polid, 'gone');
+    as_user($approver);
+    $fail_apply = 1;
+    record_approval_decision_web($req, $approver, 'A', 'ok');
+    $fail_apply = 0;
+    db_exec("DELETE FROM a_entries WHERE host=$hostid");
+    db_exec("DELETE FROM hosts WHERE id=$hostid");
+    my ($st, $msg) = record_approval_decision_web($req, $approver, 'A', 'again');
+    is($st, 'error', 'retry refused');
+    like($msg, qr/was deleted/, '... host deleted');
+    is(apply_change($req, 1), 0, 'apply refused');
+    is(status_of($req), 'P', 'request not marked as applied');
+    is(request_apply_failed($req), 1, 'still marked as failed');
+    ($st) = record_approval_decision_web($req, $approver, 'R', 'gone');
+    is($st, 'rejected', 'the request can be closed');
+};
+
 cleanup();
 done_testing();
