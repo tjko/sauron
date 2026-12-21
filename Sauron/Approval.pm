@@ -8,6 +8,7 @@ use Sauron::Util;
 use Sauron::Sauron;
 use Sauron::SetupIO;
 use Data::Dumper;
+use Digest::SHA qw(hmac_sha256_hex);
 use strict;
 use vars qw($VERSION @ISA @EXPORT);
 
@@ -24,6 +25,9 @@ $VERSION = '1.0';
 	send_reminder_emails
 	get_zone_pending_requests
 	get_user_pending_approvals
+	approval_serialize
+	approval_deserialize
+	approval_payload_signature
 );
 
 my %host_type_aliases = (
@@ -149,8 +153,8 @@ sub submit_change_request {
 	return undef unless ($zone_id > 0 && $requestor_id > 0);
 	return undef unless ($operation =~ /^[AMD]$/);
 
-	$change_data = _serialize($change_data_ref);
-	$original_data = _serialize($original_data_ref) if ($original_data_ref);
+	$change_data = approval_serialize($change_data_ref);
+	$original_data = approval_serialize($original_data_ref) if ($original_data_ref);
 
 	$res = db_exec("INSERT INTO dns_change_requests " .
 		       "(zone_id, policy_id, requestor_id, requestor_email, " .
@@ -377,7 +381,7 @@ sub apply_change {
 	$requestor_name = (@usr > 0 ? $usr[0][0] : 'approval');
 	set_muser($requestor_name);
 
-	my $rec = _deserialize($change_data);
+	my $rec = approval_deserialize($change_data);
 	if (!$rec || ref($rec) ne 'HASH') {
 		write2log("approval: invalid change_data for request $request_id");
 		_audit($request_id, undef, 'system', 'X', undef, 'Invalid change_data (cannot deserialize)');
@@ -535,7 +539,7 @@ sub _send_approval_email {
 	$record_type = 0;
 	$record_type_text = 'Unknown';
 	if (defined $change_data) {
-		my $rec = _deserialize($change_data);
+		my $rec = approval_deserialize($change_data);
 		if ($rec && ref($rec) eq 'HASH') {
 			$record_domain = $rec->{domain} if (defined $rec->{domain});
 			$record_type = $rec->{type} if (defined $rec->{type});
@@ -693,23 +697,137 @@ sub _check_resource_conflict {
 }
 
 
-sub _serialize {
+# approval_serialize(ref) -> text
+# A Data::Dumper dump (terse, one line) of plain data, as stored in
+# change_data and original_data; approval_deserialize() reads it.
+sub approval_serialize {
 	my ($ref) = @_;
 	return undef unless ($ref);
 	my $d = Data::Dumper->new([$ref]);
 	$d->Terse(1);
 	$d->Indent(0);
+	# no $VAR1->{...} references to parts already dumped
+	$d->Deepcopy(1);
 	return $d->Dump();
 }
 
-sub _deserialize {
+# approval_deserialize(text) -> data or undef
+# Reads a dump of approval_serialize() (also "$VAR1 = ...;") without
+# running it as Perl code: the text may come from a web form. Only
+# hashes, arrays, quoted strings, numbers and undef; anything else (code,
+# bless(), $VAR1 references) gives undef.
+sub approval_deserialize {
 	my ($text) = @_;
+	my $v;
+
 	return undef unless (defined $text);
-	my $VAR1;
-	# Handle both $VAR1 = {...} format and terse {...} format
-	$text = '$VAR1 = ' . $text unless ($text =~ /^\$VAR1\s*=/);
-	eval $text;
-	return $@ ? undef : $VAR1;
+	$text =~ /\G\s*(?:\$VAR1\s*=)?/gc;
+	return undef unless (eval { $v = _undump_value(\$text, 0); 1; });
+	return undef unless ($text =~ /\G\s*;?\s*\z/gc);
+	return $v;
+}
+
+sub _undump_value {
+	my ($s, $depth) = @_;
+	my $v;
+
+	die "too deep\n" if ($depth > 64);
+	$$s =~ /\G\s*/gc;
+	if ($$s =~ /\G\{/gc) {
+		my %h;
+		while (1) {
+			$$s =~ /\G\s*/gc;
+			last if ($$s =~ /\G\}/gc);
+			my $k = _undump_string($s);
+			$k = $1 if (!defined $k && $$s =~ /\G(-?\w+)/gc);
+			die "bad key\n" unless (defined $k);
+			die "no =>\n" unless ($$s =~ /\G\s*=>/gc);
+			$h{$k} = _undump_value($s, $depth + 1);
+			$$s =~ /\G\s*/gc;
+			next if ($$s =~ /\G,/gc);
+			die "no }\n" unless ($$s =~ /\G\}/gc);
+			last;
+		}
+		return \%h;
+	}
+	if ($$s =~ /\G\[/gc) {
+		my @a;
+		while (1) {
+			$$s =~ /\G\s*/gc;
+			last if ($$s =~ /\G\]/gc);
+			push @a, _undump_value($s, $depth + 1);
+			$$s =~ /\G\s*/gc;
+			next if ($$s =~ /\G,/gc);
+			die "no ]\n" unless ($$s =~ /\G\]/gc);
+			last;
+		}
+		return \@a;
+	}
+	return undef if ($$s =~ /\Gundef\b/gc);
+	return $1 if ($$s =~ /\G(-?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][-+]?\d+)?)/gc);
+	$v = _undump_string($s);
+	return $v if (defined $v);
+	die "unexpected data\n";
+}
+
+my %_undump_esc = (n => "\n", r => "\r", t => "\t", f => "\f",
+		   b => "\b", a => "\a", e => "\e");
+
+# a quoted string as Data::Dumper writes it: '...' (\\ and \'), or
+# "..." with escapes (Useqq, or wide characters); undef if none here
+sub _undump_string {
+	my ($s) = @_;
+	my $v;
+
+	if ($$s =~ /\G'([^'\\]*(?:\\.[^'\\]*)*)'/gcs) {
+		$v = $1;
+		$v =~ s/\\([\\'])/$1/g;
+		return $v;
+	}
+	if ($$s =~ /\G"([^"\\]*(?:\\.[^"\\]*)*)"/gcs) {
+		$v = $1;
+		$v =~ s/\\(?:x\{([0-9a-fA-F]{1,8})\}|x([0-9a-fA-F]{1,2})|([0-7]{1,3})|(.))/
+		  defined $1 ? chr(hex($1)) : defined $2 ? chr(hex($2)) :
+		  defined $3 ? chr(oct($3)) :
+		  (exists $_undump_esc{$4} ? $_undump_esc{$4} : $4)/gse;
+		return $v;
+	}
+	return undef;
+}
+
+# approval_payload_signature(uid, payload) -> hex or undef
+# HMAC of an approval form payload (see CGI/Hosts.pm) for the user, with
+# a secret key kept in the settings table ('approval_key', made on first
+# use); undef when there is no key.
+sub approval_payload_signature {
+	my ($uid, $payload) = @_;
+	my $key = _approval_key();
+
+	return undef unless (defined $key && defined $payload);
+	return hmac_sha256_hex('approval-payload|' . int($uid || 0) . '|' .
+			       $payload, $key);
+}
+
+sub _approval_key {
+	my @q;
+
+	foreach my $try (1, 2) {
+		@q = ();
+		return undef if (db_query("SELECT value FROM settings " .
+					  "WHERE setting = 'approval_key'",
+					  \@q) < 0);
+		return $q[0][0] if (@q > 0 && defined $q[0][0] &&
+				    length($q[0][0]) >= 64);
+		last if ($try == 2 || @q > 0);
+		my $key = random_hex(32);
+		return undef unless (defined $key);
+		# another process may make it at the same time: one wins
+		return undef if (db_exec("INSERT INTO settings (setting, value) " .
+					 "VALUES ('approval_key', '$key') " .
+					 "ON CONFLICT (setting) DO NOTHING") < 0);
+	}
+	write2log("approval: no usable approval_key in settings");
+	return undef;
 }
 
 # _operation_code_to_text($code)

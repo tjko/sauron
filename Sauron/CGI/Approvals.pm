@@ -841,7 +841,7 @@ sub _list_pending {
     my $domain = '?';
     my $type_name = '?';
     if (defined $change_data) {
-      my $rec = _deserialize($change_data);
+      my $rec = approval_deserialize($change_data);
       if ($rec && ref($rec) eq 'HASH') {
         $domain = $rec->{domain} || '?';
         my $type = $rec->{type} || 0;
@@ -917,7 +917,7 @@ sub _list_all_requests {
     my $domain = '?';
     my $type_name = '?';
     if (defined $change_data) {
-      my $rec = _deserialize($change_data);
+      my $rec = approval_deserialize($change_data);
       if ($rec && ref($rec) eq 'HASH') {
         $domain = $rec->{domain} || '?';
         my $type = $rec->{type} || 0;
@@ -1178,17 +1178,6 @@ sub delete_approver {
   return db_exec("DELETE FROM approval_level_approvers WHERE id = " . $id);
 }
 
-# Helper function to deserialize change_data
-sub _deserialize {
-	my ($text) = @_;
-	return undef unless (defined $text);
-	my $VAR1;
-	# Handle both $VAR1 = {...} format and terse {...} format
-	$text = '$VAR1 = ' . $text unless ($text =~ /^\$VAR1\s*=/);
-	eval $text;
-	return $@ ? undef : $VAR1;
-}
-
 # Show approval request details
 sub _show_request {
 	my ($req_id, $zoneid, $selfurl) = @_;
@@ -1220,7 +1209,7 @@ sub _show_request {
   }
 
 	# Deserialize change_data
-	my $rec = _deserialize($change_data);
+	my $rec = approval_deserialize($change_data);
 	return unless ($rec && ref($rec) eq 'HASH');
 
 	# Get requestor name
@@ -1285,7 +1274,7 @@ sub _show_request {
 
 	# CNAME target; for a modify also the original one (e.g. alias move).
 	if ($rec->{type} == 4 && defined $rec->{alias_d} && $rec->{alias_d} ne '') {
-		my $orig = _deserialize($original_data);
+		my $orig = approval_deserialize($original_data);
 		my $target = encode_entities($rec->{alias_d});
 		$target = encode_entities($orig->{alias_d}) . ' --&gt; ' . $target
 		  if ($operation eq 'M' && ref($orig) eq 'HASH' &&

@@ -1,5 +1,15 @@
 0.9.0 (beta)
 
+	- Security: approval request data (the payload of the approval
+	  form, change_data and original_data) was read with eval, and the
+	  form payload was signed with md5(SAURON_KEY|uid|payload) while
+	  SAURON_KEY is empty by default: any user who could edit a host
+	  in a zone with an approval policy could run Perl code in the web
+	  server. The data is now read as plain data only (hashes, arrays,
+	  strings, numbers), and the payload is signed with HMAC-SHA256 and
+	  a random key kept in the settings table ('approval_key', made on
+	  first use) [svamberg]
+
 	- db_commit() returns 0 on success and -1 when the changes were not
 	  committed, with both database backends. With DB-DBI.pm it
 	  returned 1 on success and also when PostgreSQL rolled the
