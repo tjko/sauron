@@ -78,4 +78,16 @@ like(rule_err(domain_regexp => '^(www'), qr/^Invalid domain regexp/,
 like(rule_err(record_types => 'HOST, re:(A'), qr/^Invalid record types regexp 're:\(A'/,
      'invalid record types regexp');
 
+# the Pg backend (no db_lastid()): a request is not submitted half
+{
+    no warnings qw(redefine prototype once);
+    my $exec = 0;
+    local *Sauron::Approval::db_exec = sub { $exec++; return 1; };
+    local *Sauron::Approval::write2log = sub { };
+    local *Sauron::Approval::db_lastid;
+    is(Sauron::Approval::submit_change_request(5, 3, 2, '', 'M', 7, {}, {}, 'x'),
+       undef, 'Pg backend: no request');
+    is($exec, 0, '... nothing written');
+}
+
 done_testing();

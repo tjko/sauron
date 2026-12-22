@@ -7,8 +7,10 @@
 	  message when the check fails, a rule with an invalid regexp
 	  matches (the change needs approval), and such a rule can no
 	  longer be saved. Domain names match the rules case-insensitively
-	  (WWW.lab matched no '^www\.' rule). The check also works with
-	  the Pg database backend [svamberg]
+	  (WWW.lab matched no '^www\.' rule). The approval workflow needs
+	  the DBI database backend: with the deprecated Pg backend
+	  (--with-Pg) a change that needs approval is refused (it was made
+	  without approval), other changes work as before [svamberg]
 
 	- Approval workflow: an approved request whose change could not be
 	  applied stayed pending for ever, as every approver had already

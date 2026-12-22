@@ -66,8 +66,9 @@ my %host_type_aliases = (
 #   when the policies or rules cannot be read (the change must not be
 #   made then). A rule with an invalid regexp matches: approval is
 #   needed rather than skipped. Domain names match case-insensitively.
-#   (Placeholders '?': the queries run with both database backends, as
-#   every host change in the web UI depends on them.)
+#   (Placeholders '?': the check runs with both database backends, as
+#   host changes in the web UI depend on it; submitting a request needs
+#   the DBI backend, see submit_change_request().)
 sub check_approval_needed {
 	my ($zone_id, $operation, $host_type, $domain) = @_;
 	my ($flag_col, @pols, @rules);
@@ -178,6 +179,13 @@ sub submit_change_request {
 	return undef unless ($operation =~ /^[AMD]$/);
 	# -1 from check_approval_needed(): not "no policy"
 	return undef if (defined $policy_id && $policy_id < 0);
+	# the approval workflow needs the DBI backend (DB-DBI.pm): the
+	# deprecated Pg one (DB-Pg.pm) has no db_lastid() nor '$1'
+	# placeholders; the change is refused rather than left half done
+	unless (defined &db_lastid) {
+		write2log("approval: not supported with the Pg database backend");
+		return undef;
+	}
 
 	$change_data = _serialize($change_data_ref);
 	$original_data = _serialize($original_data_ref) if ($original_data_ref);
