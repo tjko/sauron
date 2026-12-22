@@ -108,7 +108,7 @@ is(Sauron::CGI::Hosts::_maybe_submit_approval($state, 'M', 1, 'lab2', 7,
                                                { id => 7, domain => 'lab2' },
                                                { id => 7, type => 1, domain => 'www' }),
    1, '... the change is not made');
-like($alerts[0] // '', qr/different policies/, '... the user is told');
+like($alerts[0] // '', qr/more than one policy/, '... the user is told');
 %by_domain = (www => -1);
 is(policy('lab2'), -1, 'check of the old name failed: -1');
 %by_domain = ('D:www' => -1);
@@ -123,6 +123,19 @@ is(policy('www', 1, 'www'), 7, 'a modify without rename');
 is(policy('www', 1, 'www') // 'undef', 'undef', '... the delete policy not used');
 %by_domain = ('A:www' => 9);
 is(policy('www', 101, 'www'), 9, 'a type change (Enable) checks the add');
+# P1: modify of every name, P2: add and delete of www
+%by_domain = ('M:www' => 1, 'M:bar' => 1, 'D:www' => 2, 'A:www' => 2);
+is(policy('bar'), -2, 'rename www -> bar under two policies: refused');
+is(policy('www', 1, 'bar'), -2, 'rename bar -> www under two policies: refused');
+# Enable: reservation policy and host policy differ
+{
+    no warnings qw(redefine prototype);
+    local *Sauron::CGI::Hosts::check_approval_needed = sub {
+        my ($z, $op, $type) = @_;
+        return ($op eq 'M' ? ($type == 101 ? 1 : 2) : undef);
+    };
+    is(policy('srv1', 101, 'srv1'), 2, 'Enable: the host policy decides');
+}
 %by_domain = ();
 
 # the approvers see the old name of a renamed record

@@ -8,10 +8,9 @@
 	  matches (the change needs approval). Renaming a record in the
 	  edit form (or Enable of a reservation) no longer avoids the
 	  approval its old name or type needs: it counts as a modify and
-	  delete of the old record and an add of the new one, the
-	  approvers of the old record decide and see "old --> new" (page
-	  and e-mail); a rename between two policies is refused (delete
-	  and add instead). Domain names match the rules case-insensitively
+	  delete of the old record and an add of the new one, which must
+	  all need the same policy (else it is refused: delete and add
+	  instead); the approvers see "old --> new" (page and e-mail). Domain names match the rules case-insensitively
 	  (WWW.lab matched no '^www\.' rule). Move and Disable of a host
 	  are not checked yet [svamberg]
 

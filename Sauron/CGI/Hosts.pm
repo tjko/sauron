@@ -242,8 +242,11 @@ sub _submit_pending_approval_request {
 # check_approval_needed() for a change; a modification is checked for the
 # record before the change (original_ref) too, so that renaming a
 # protected host does not avoid its approval: as a modification and
-# a delete of the old record and an add of the new one. -1 when a check
-# failed, -2 when the old and the new record need different policies.
+# a delete of the old record and an add of the new one, each with the
+# same policy. A type change of the same name (Enable of a reservation)
+# is checked as a modification and an add of the new record (else of
+# the old). -1 when a check failed, -2 when the change needs more than
+# one policy.
 sub _approval_policy {
   my ($zone_id, $operation, $host_type, $domain, $original_ref) = @_;
   my $policy_id = check_approval_needed($zone_id, $operation, $host_type, $domain);
@@ -251,25 +254,25 @@ sub _approval_policy {
   return $policy_id if (defined $policy_id && $policy_id < 0);
   return $policy_id unless ($operation eq 'M' && ref($original_ref) eq 'HASH');
   my ($otype, $odomain) = ($original_ref->{type}, $original_ref->{domain});
-  my $renamed = (lc($odomain // '') ne lc($domain // '') ||
-                 int($otype // 0) != int($host_type // 0));
+  my $renamed = (lc($odomain // '') ne lc($domain // ''));
+  my $retyped = (int($otype // 0) != int($host_type // 0));
+  return $policy_id unless ($renamed || $retyped);
 
+  # the new record: modified, and added under its name or type
+  my @new = ($policy_id, check_approval_needed($zone_id, 'A', $host_type, $domain));
   # the old record: modified, and removed when renamed
   my @old = (check_approval_needed($zone_id, 'M', $otype, $odomain));
   push(@old, check_approval_needed($zone_id, 'D', $otype, $odomain)) if ($renamed);
-  # the new record: added when renamed
-  my @new = ($policy_id);
-  push(@new, check_approval_needed($zone_id, 'A', $host_type, $domain)) if ($renamed);
   for my $p (@old, @new) {
     return -1 if (defined $p && $p < 0);
   }
-  my ($old) = grep { defined $_ } @old;
-  my ($new) = grep { defined $_ } @new;
-  return $new unless (defined $old);
-  # the approvers of the old record decide; a rename between two
-  # policies needs both, which one request cannot have
-  return -2 if (defined $new && $new != $old);
-  return $old;
+  my %seen;
+  my @pol = grep { defined $_ && !$seen{$_}++ } ($renamed ? (@old, @new) : @new);
+  # one request has one policy: a change that needs more is refused
+  return -2 if (@pol > 1);
+  return $pol[0] if (@pol);
+  # a type change (e.g. Enable): the new record decides, else the old
+  return $old[0];
 }
 
 # _approval_policy_failed(policy_id) -> 1 (with an alert) / 0
@@ -277,8 +280,9 @@ sub _approval_policy_failed {
   my ($policy_id) = @_;
   return 0 unless (defined $policy_id && $policy_id < 0);
   if ($policy_id == -2) {
-    alert1("The old and the new name need approval by different policies. " .
-           "Delete the record and add it with the new name instead.");
+    alert1("This change needs approval by more than one policy. " .
+           "Make it in steps (e.g. delete the record and add it with " .
+           "the new name) instead.");
   } else {
     alert1("Cannot check whether the change needs approval. Try again later.");
   }
