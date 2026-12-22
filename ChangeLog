@@ -8,16 +8,19 @@
 	  waits at the first level of its policy, in the current order,
 	  that has not approved it: adding, deleting or renumbering levels
 	  and changing approvers moves waiting requests to that level and
-	  asks its approvers (never applying a change), an AND level needs
-	  every approver it has, a superuser approval completes a level,
-	  and a superuser can apply or reject a request that no level
-	  waits for. A failed read never applies a change: it cancels the
-	  request at submission, otherwise the request is caught up by
-	  the next decision or reminder run. Deleting a level or an
-	  approver no longer puts the id into the SQL unchecked.
-	  sql/approval_workflow.sql and sql/dbconvert_1.7to1.8 updated
-	  (dns_change_approvals: override column, one entry per request,
-	  level and user) [svamberg]
+	  asks its approvers (never applying a change); a level that a
+	  request passed stays passed when its approvers change; an AND
+	  level needs every approver it has, a superuser approval
+	  completes a level; the approvers of the last level (or a
+	  superuser) can apply or reject a request that no level waits
+	  for. A failed read never applies a change: a submission leaves
+	  nothing behind (one transaction, e-mails after it), otherwise
+	  the request is caught up by the next decision or reminder run.
+	  Deleting a level or an approver no longer puts the id into the
+	  SQL unchecked. sql/approval_workflow.sql and
+	  sql/dbconvert_1.7to1.8 updated (dns_change_approvals: completes
+	  column, one entry per request, level and user); databases at 1.8
+	  already: sql/dbconvert_1.8_approval_levels [svamberg]
 
 	- Approval workflow: an approved request whose change could not be
 	  applied stayed pending for ever, as every approver had already

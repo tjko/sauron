@@ -309,8 +309,9 @@ sub _is_user_approver_for_request {
   # Superusers can always approve requests
   return 1 if ($main::state{superuser} eq 'yes');
   
-  # an approver of the level the request waits at
-  return (grep { $_ == $current_user_id } request_level_approvers($req_id)) ? 1 : 0;
+  # an approver of the level the request waits at (or of the level that
+  # approved it last, see user_may_decide())
+  return user_may_decide($req_id, $current_user_id, 0);
 }
 
 sub _can_view_request {

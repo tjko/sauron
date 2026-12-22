@@ -110,10 +110,8 @@ CREATE TABLE dns_change_approvals (
        reason        TEXT,
        decided_at    TIMESTAMP,
        email_sent    TIMESTAMP,
-       override      BOOL NOT NULL DEFAULT false, /* superuser approval: completes the level */
+       completes     BOOL NOT NULL DEFAULT false, /* this approval completed its level */
 
-       CONSTRAINT dns_change_approvals_unique
-           UNIQUE (request_id, level_id, user_id),
        CONSTRAINT dns_change_approvals_request_fk
            FOREIGN KEY (request_id) REFERENCES dns_change_requests(id) ON DELETE CASCADE,
        CONSTRAINT dns_change_approvals_level_fk
@@ -125,6 +123,8 @@ CREATE TABLE dns_change_approvals (
 CREATE INDEX dns_change_approvals_request_index ON dns_change_approvals(request_id);
 CREATE INDEX dns_change_approvals_user_index ON dns_change_approvals(user_id);
 CREATE INDEX dns_change_approvals_decision_index ON dns_change_approvals(decision);
+/* one entry per request, level and user */
+CREATE UNIQUE INDEX dns_change_approvals_unique ON dns_change_approvals(request_id, level_id, user_id);
 
 
 /* audit log for approval workflow */

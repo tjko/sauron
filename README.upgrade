@@ -226,6 +226,12 @@ sequences, for example:
 
 	psql sauron -c "SELECT value FROM settings WHERE setting='dbversion';"
 
+Databases that are at 1.8 already (converted or created with a
+development version of 0.9.0) need the later changes of the approval
+workflow tables. Run, as DB_USER as above (it can be run more than once):
+
+	./runsql sql/dbconvert_1.8_approval_levels
+
 
 
 GENERAL UPGRADE PROCEDURE

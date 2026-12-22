@@ -26,7 +26,7 @@ $VERSION = '1.0';
 	get_user_pending_approvals
 	request_apply_failed
 	approval_levels_changed
-	request_level_approvers
+	user_may_decide
 );
 
 # pg_advisory_lock() key space of apply_change() (key 2: request id)
@@ -168,6 +168,9 @@ sub submit_change_request {
 	$change_data = _serialize($change_data_ref);
 	$original_data = _serialize($original_data_ref) if ($original_data_ref);
 
+	# the request and the entries of its approvers in one transaction:
+	# a failure leaves nothing behind; the e-mails after it
+	db_begin();
 	$res = db_exec("INSERT INTO dns_change_requests " .
 		       "(zone_id, policy_id, requestor_id, requestor_email, " .
 		       "operation, status, current_level, host_id, change_data, " .
@@ -187,10 +190,16 @@ sub submit_change_request {
 		       db_encode_str($original_data) . "," .
 		       db_encode_str($reason) . ") " .
 		       "RETURNING id");
-	return undef if ($res < 0);
+	if ($res < 0) {
+		db_rollback();
+		return undef;
+	}
 
 	$request_id = db_lastid();
-	return undef unless ($request_id > 0);
+	unless ($request_id > 0) {
+		db_rollback();
+		return undef;
+	}
 
 	# Get requestor username for audit log
 	my @req_user;
@@ -198,20 +207,21 @@ sub submit_change_request {
 	my $requestor_name = (@req_user > 0 ? $req_user[0][0] : '');
 
 	_audit($request_id, $requestor_id, $requestor_name, 'S', 1, 'Request submitted');
-	if (process_approval_level($request_id) < 0) {
-		# not left pending with nobody asked: cancel it, the user
-		# is told that submitting failed
-		if (db_exec("UPDATE dns_change_requests SET status = 'C' " .
-			    "WHERE id = " . int($request_id) .
-			    " AND status = 'P'") < 0) {
-			write2log("approval: cannot cancel request " .
-				  "$request_id, nobody was asked to " .
-				  "approve it: " . db_lasterrormsg());
-		}
-		_audit($request_id, undef, 'system', 'C', undef,
-		       'Cancelled: cannot read the approval levels');
+	my @mail;
+	my $r = process_approval_level($request_id, 1, \@mail);
+	if ($r < 0) {
+		db_rollback();
 		return undef;
 	}
+	if (db_commit() < 0) {
+		write2log("approval: cannot save request: " . db_lasterrormsg());
+		return undef;
+	}
+	_send_approval_email($request_id, $_) for (@mail);
+
+	# no level (to wait at): apply the change now; a failure leaves an
+	# 'X' event (request_apply_failed())
+	apply_change($request_id) if ($r == 0);
 
 	return $request_id;
 }
@@ -263,40 +273,40 @@ sub _record_approval_decision_web {
 	db_query("SELECT username FROM users WHERE id = \$1", \@user_info, $user_id);
 	my $user_name = (@user_info > 0 ? $user_info[0][0] : '');
 
+	# a rejection was recorded, but rejecting the request failed: do it
+	my @rj;
+	return ('error', 'Cannot read the decisions, try again')
+	  if (db_query("SELECT a.user_id, a.reason, u.username " .
+		       "FROM dns_change_approvals a LEFT JOIN users u " .
+		       "ON u.id = a.user_id WHERE a.request_id = \$1 " .
+		       "AND a.decision = 'R' ORDER BY a.id LIMIT 1",
+		       \@rj, $request_id) < 0);
+	return _reject_request($request_id, $rj[0][1], $rj[0][0],
+			       (defined $rj[0][2] ? $rj[0][2] : ''))
+	  if (@rj > 0);
+
+	my ($mode, $lvl, $deciders) = _request_deciders($request_id);
+	return ('error', 'Cannot read the approval levels, try again')
+	  if ($mode eq 'error');
+	my $may = ($is_superuser || grep { $_ == $user_id } @$deciders);
+
 	# Applying the approved change failed: Approve tries again, Reject
-	# closes the request. The approvers of the level that approved it
-	# last (current_level, kept since) or a superuser decide; a level
-	# added or changed since does not apply to it.
-	if (request_apply_failed($request_id)) {
-		my @lv;
-		db_query("SELECT l.id, l.level_order FROM approval_levels l, " .
-			 "approval_level_approvers a WHERE l.policy_id = \$1 " .
-			 "AND l.level_order = \$2 AND a.level_id = l.id " .
-			 "AND a.user_id = \$3", \@lv, $rq[0][1], $rq[0][2],
-			 $user_id) if (defined $rq[0][1] && defined $rq[0][2]);
-		return _retry_or_close($request_id,
-				       (@lv > 0 ? $lv[0][1] : undef),
-				       $user_id, $decision, $reason)
-		  if ($is_superuser || @lv > 0);
-		return ('error', ($rq[0][1] ? 'User is not an approver for this level'
-				  : 'Level not found'));
+	# closes the request (_request_deciders(): who decides).
+	if ($mode eq 'retry') {
+		return ('error', 'User is not an approver for this level')
+		  unless ($may);
+		return _retry_or_close($request_id, $rq[0][2], $user_id,
+				       $decision, $reason);
 	}
 
-	# the level the request waits at
-	my ($lvl, $err) = _request_level($request_id);
-	return ('error', 'Cannot read the approval levels, try again')
-	  if ($err < 0);
-	unless ($lvl) {
-		# every level approved it (levels deleted or changed since):
-		# a superuser applies or closes it
-		if ($is_superuser) {
-			return _reject_request($request_id, $reason, $user_id,
-					       $user_name) if ($decision eq 'R');
-			_audit($request_id, $user_id, $user_name, 'A', undef,
-			       $reason);
-			return _advance_or_apply($request_id);
-		}
-		return ('error', 'Level not found');
+	# every level approved it, but the change was not applied (moving
+	# it on failed, or its levels changed since): apply or close it
+	if ($mode eq 'final') {
+		return ('error', 'Level not found') unless ($may);
+		return _reject_request($request_id, $reason, $user_id,
+				       $user_name) if ($decision eq 'R');
+		_audit($request_id, $user_id, $user_name, 'A', undef, $reason);
+		return _advance_or_apply($request_id);
 	}
 	my ($level_id, $level_order) = ($lvl->{id}, $lvl->{order});
 
@@ -306,8 +316,7 @@ sub _record_approval_decision_web {
 	  if (process_approval_level($request_id, 1) < 0);
 
 	# Verify user is approver for this level (security check)
-	my $is_approver = grep { $_ == $user_id } @{$lvl->{approvers}};
-	unless ($is_superuser || $is_approver) {
+	unless ($may) {
 		# an approver of an earlier level, whose decision moved the
 		# request on
 		my @mine;
@@ -339,11 +348,11 @@ sub _record_approval_decision_web {
 		  unless ($tok[0][1] eq $decision);
 		$already = 1;
 	} else {
-		# a superuser approval completes the level (override)
+		# a superuser approval completes the level
 		my $res = db_exec("UPDATE dns_change_approvals SET " .
 			       "decision = " . db_encode_str($decision) . ", " .
 			       "reason = " . db_encode_str($reason) . ", " .
-			       "override = " .
+			       "completes = " .
 			       ($is_superuser && $decision eq 'A' ? 'true' : 'false') .
 			       ", decided_at = CURRENT_TIMESTAMP " .
 			       "WHERE id = " . int($tok[0][0]) .
@@ -611,13 +620,20 @@ sub get_user_pending_approvals {
 # the request only caches the level_order of that level (lists,
 # reminders, the request page); process_approval_level() keeps it.
 
-# _request_level(request_id) -> (level, err)
+# _request_level(request_id) -> (level, err, done)
 # The level the request waits at: {id, order, type, approvers => [ids]},
 # or undef when every level approved it (or the policy has none). err
-# is -1 when a query failed (no level then), else 0.
+# is -1 when a query failed (no level then), else 0. done lists the
+# levels found approved that have no approval marked as completing
+# them yet: [level_id, user_id of an approval].
+# A level is approved once an approval completed it (marked: completes,
+# by process_approval_level(), or a superuser approval), so that a
+# change of its approvers later does not open it again; until then an
+# OR level needs one approval of an approver it has, an AND level one
+# of every approver it has.
 sub _request_level {
 	my ($request_id) = @_;
-	my (@rq, @lv, @ap, @d, %ap, %dec, %override);
+	my (@rq, @lv, @ap, @d, %ap, %dec, %done, @mark);
 
 	return (undef, -1)
 	  if (db_query("SELECT policy_id FROM dns_change_requests " .
@@ -634,37 +650,42 @@ sub _request_level {
 		       "WHERE a.level_id = l.id AND l.policy_id = \$1",
 		       \@ap, $rq[0][0]) < 0);
 	return (undef, -1)
-	  if (db_query("SELECT level_id, user_id, decision, override " .
+	  if (db_query("SELECT level_id, user_id, decision, completes " .
 		       "FROM dns_change_approvals WHERE request_id = \$1 " .
 		       "AND decision IS NOT NULL", \@d, $request_id) < 0);
 	push(@{$ap{$_->[0]}}, $_->[1]) for (@ap);
 	foreach my $row (@d) {
 		$dec{$row->[0]}{$row->[1]} = $row->[2];
-		$override{$row->[0]} = 1
+		$done{$row->[0]} = 1
 		  if ($row->[2] eq 'A' && defined $row->[3] &&
 		      ($row->[3] eq 't' || $row->[3] eq '1'));
 	}
 	foreach my $l (@lv) {
 		my $lvl = { id => $l->[0], order => $l->[1], type => $l->[2],
 			    approvers => ($ap{$l->[0]} || []) };
-		return ($lvl, 0)
-		  unless (_level_approved($lvl, $dec{$l->[0]} || {},
-					  $override{$l->[0]}));
+		my $dec = $dec{$l->[0]} || {};
+		return ($lvl, 0, \@mark)
+		  unless (_level_approved($lvl, $dec, $done{$l->[0]}));
+		unless ($done{$l->[0]}) {
+			my ($u) = grep { ($dec->{$_} // '') eq 'A' }
+				  @{$lvl->{approvers}};
+			push(@mark, [$l->[0], $u]) if (defined $u);
+		}
 	}
-	return (undef, 0);
+	return (undef, 0, \@mark);
 }
 
-# _level_approved(level, {user_id => decision}, override) -> 1/0
-# An OR level needs the approval of one of its approvers, an AND level
-# of every approver it has now; a superuser approval (override) is
-# enough for either. A rejection or a level without approvers is not
-# approved.
+# _level_approved(level, {user_id => decision}, done) -> 1/0
+# done: an approval completed the level (see _request_level()). Else an
+# OR level needs the approval of one of its approvers, an AND level of
+# every approver it has now. A rejection or a level without approvers
+# is not approved.
 sub _level_approved {
-	my ($lvl, $dec, $override) = @_;
+	my ($lvl, $dec, $done) = @_;
 	my @ap = @{$lvl->{approvers}};
 
 	return 0 if (grep { defined $_ && $_ eq 'R' } values %$dec);
-	return 1 if ($override);
+	return 1 if ($done);
 	return 0 unless (@ap > 0);
 	my $ok = grep { ($dec->{$_} // '') eq 'A' } @ap;
 	return ($lvl->{type} eq 'O' ? ($ok > 0 ? 1 : 0) :
@@ -680,8 +701,8 @@ sub _level_approved {
 # it is not applied then), 1 when it waits at a level, 2 when the change
 # was applied and 3 when applying it failed.
 sub process_approval_level {
-	my ($request_id, $no_apply) = @_;
-	my @rq;
+	my ($request_id, $no_apply, $mail) = @_;
+	my (@rq, @to);
 
 	return _level_error($request_id)
 	  if (db_query("SELECT status, current_level " .
@@ -689,8 +710,19 @@ sub process_approval_level {
 		       \@rq, $request_id) < 0);
 	return 0 unless (@rq > 0 && $rq[0][0] eq 'P');
 
-	my ($lvl, $err) = _request_level($request_id);
+	my ($lvl, $err, $done) = _request_level($request_id);
 	return _level_error($request_id) if ($err < 0);
+
+	# levels the request passed: their approvers may change later
+	foreach my $m (@$done) {
+		return _level_error($request_id)
+		  if (db_exec("UPDATE dns_change_approvals SET completes = true " .
+			      "WHERE request_id = " . int($request_id) .
+			      " AND level_id = " . int($m->[0]) .
+			      " AND user_id = " . int($m->[1]) .
+			      " AND decision = 'A'") < 0);
+	}
+
 	unless ($lvl) {
 		return 0 if ($no_apply);
 		return (apply_change($request_id) ? 2 : 3);
@@ -713,19 +745,51 @@ sub process_approval_level {
 				  "DO NOTHING RETURNING id");
 		return _level_error($request_id) if ($res < 0);
 		# asked before: the reminders cover it
-		_send_approval_email($request_id, $user_id) if ($res > 0);
+		push(@to, $user_id) if ($res > 0);
+	}
+	# the e-mails once every entry is made (or by the caller, after
+	# its transaction)
+	if ($mail) {
+		push(@$mail, @to);
+	} else {
+		_send_approval_email($request_id, $_) for (@to);
 	}
 	return 1;
 }
 
-# request_level_approvers(request_id) -> list of user ids
-# The approvers of the level the request waits at (none when it waits at
-# no level or a query failed).
-sub request_level_approvers {
+# _request_deciders(request_id) -> (mode, level, [user ids])
+# Who decides on a pending request now (a superuser always may):
+#  'retry': applying the approved change failed; the approvers of the
+#           level that approved it last (current_level, kept since)
+#  'final': every level approved it, the change is not applied; the
+#           approvers of the level at current_level
+#  'level': the approvers of the level it waits at
+#  'error': a query failed
+sub _request_deciders {
 	my ($request_id) = @_;
-	my ($lvl, $err) = _request_level($request_id);
-	return () unless ($lvl);
-	return @{$lvl->{approvers}};
+	my (@rq, @ap);
+
+	my $failed = request_apply_failed($request_id);
+	my ($lvl, $err) = ($failed ? (undef, 0) : _request_level($request_id));
+	return ('error', undef, []) if ($err < 0);
+	return ('level', $lvl, $lvl->{approvers}) if ($lvl);
+	return ('error', undef, [])
+	  if (db_query("SELECT a.user_id FROM dns_change_requests r, " .
+		       "approval_levels l, approval_level_approvers a " .
+		       "WHERE r.id = \$1 AND l.policy_id = r.policy_id " .
+		       "AND l.level_order = r.current_level " .
+		       "AND a.level_id = l.id", \@ap, $request_id) < 0);
+	return (($failed ? 'retry' : 'final'), undef, [map { $_->[0] } @ap]);
+}
+
+# user_may_decide(request_id, user_id, superuser) -> 1/0
+# 1 when the user may approve or reject the request now.
+sub user_may_decide {
+	my ($request_id, $user_id, $superuser) = @_;
+	return 1 if ($superuser);
+	my ($mode, $lvl, $deciders) = _request_deciders($request_id);
+	return 0 if ($mode eq 'error');
+	return (grep { $_ == $user_id } @$deciders) ? 1 : 0;
 }
 
 # approval_levels_changed(policy_id) -> 0/-1

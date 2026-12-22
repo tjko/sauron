@@ -54,6 +54,7 @@ my $level1   = 980006;
 my $level2   = 980007;
 my $approver2 = 980008;
 my $other    = 980009;   # superuser, no approver
+my $other2   = 980010;
 
 sub cleanup {
     my $rq = "SELECT id FROM dns_change_requests WHERE zone_id=$zoneid";
@@ -69,7 +70,7 @@ sub cleanup {
     db_exec("DELETE FROM hosts WHERE zone=$zoneid");
     db_exec("DELETE FROM zones WHERE id=$zoneid");
     db_exec("DELETE FROM servers WHERE id=$srvid");
-    db_exec("DELETE FROM users WHERE id IN ($approver,$approver2,$other)");
+    db_exec("DELETE FROM users WHERE id IN ($approver,$approver2,$other,$other2)");
 }
 
 sub field {
@@ -147,6 +148,7 @@ cleanup();
 db_exec("INSERT INTO users (id,username) VALUES ($approver,'level-approver')");
 db_exec("INSERT INTO users (id,username) VALUES ($approver2,'level-approver2')");
 db_exec("INSERT INTO users (id,username) VALUES ($other,'level-admin')");
+db_exec("INSERT INTO users (id,username) VALUES ($other2,'level-approver3')");
 db_exec("INSERT INTO servers (id,name) VALUES ($srvid,'approval-level-srv')");
 db_exec("INSERT INTO zones (id,server,type,name) " .
         "VALUES ($zoneid,$srvid,'M','approval-level.example.')");
@@ -179,8 +181,8 @@ subtest 'a failed query of the levels at submission' => sub {
     my $req = submit_modify('db-error');
     $fail_query = undef;
     ok(!$req, 'submitting fails');
-    is(field("SELECT status FROM dns_change_requests WHERE zone_id=$zoneid " .
-             "ORDER BY id DESC LIMIT 1"), 'C', 'the request is cancelled');
+    is(field("SELECT count(*) FROM dns_change_requests WHERE zone_id=$zoneid " .
+             "AND status='P'"), 0, 'no request left behind');
     is(info_of(), $before, 'change not applied');
     del_level($level1);
 };
@@ -360,6 +362,83 @@ subtest 'an approver added to a waiting level is asked' => sub {
     ($st) = record_approval_decision_web($req, $approver2, 'A', 'ok');
     is($st, 'ok', 'both approved');
     is(info_of(), 'added', 'change applied');
+    del_level($level1);
+};
+
+subtest 'a passed level is not opened again by approver changes' => sub {
+    add_level($level1, 1, $approver, $approver2);   # AND
+    add_level($level2, 2, $other2);
+    my $req = submit_modify('passed');
+    as_user($approver);
+    record_approval_decision_web($req, $approver, 'A', 'ok');
+    as_user($approver2);
+    record_approval_decision_web($req, $approver2, 'A', 'ok');
+    is(level_of($req), 2, 'level 1 passed');
+    as_admin();
+    # a new approver of the passed AND level, and one who approved goes
+    ok(Sauron::CGI::Approvals::add_approver({ level_id => $level1,
+                                              user_id => $other2,
+                                              comment => '' }) > 0,
+       'approver added to level 1');
+    my $apid = field("SELECT id FROM approval_level_approvers " .
+                     "WHERE level_id=$level1 AND user_id=$approver");
+    ok(Sauron::CGI::Approvals::delete_approver($apid) >= 0,
+       'an approver of level 1 removed');
+    is(level_of($req), 2, 'the request stays at level 2');
+    as_user($other2);
+    my ($st, $msg) = record_approval_decision_web($req, $other2, 'A', 'ok');
+    is($st, 'ok', 'level 2 approved') or diag($msg);
+    is(info_of(), 'passed', 'change applied');
+    del_level($level1);
+    del_level($level2);
+};
+
+subtest 'the approver of the last level finishes an unapplied request' => sub {
+    add_level($level1, 1);
+    my $before = info_of();
+    my $req = submit_modify('final');
+    as_user($approver);
+    # the decision is recorded, then moving on fails
+    ($fail_query, $fail_skip) = (qr/ORDER BY level_order, id/, 2);
+    my ($st, $msg) = record_approval_decision_web($req, $approver, 'A', 'ok');
+    $fail_query = undef;
+    is($st, 'error', 'not applied');
+    is(info_of(), $before, 'change not applied');
+    ok(user_may_decide($req, $approver, 0), 'the approver may decide');
+    ($st, $msg) = record_approval_decision_web($req, $approver, 'A', 'again');
+    is($st, 'ok', 'the approver applies it') or diag($msg);
+    is(info_of(), 'final', 'change applied');
+    del_level($level1);
+};
+
+subtest 'an approver may retry a failed apply' => sub {
+    add_level($level1, 1);
+    my $req = submit_modify('retry');
+    as_user($approver);
+    no warnings 'redefine';
+    my $real = \&Sauron::Approval::update_host;
+    local *Sauron::Approval::update_host = sub { return -99; };
+    record_approval_decision_web($req, $approver, 'A', 'ok');
+    ok(request_apply_failed($req), 'apply failed');
+    ok(user_may_decide($req, $approver, 0), 'the approver may decide');
+    ok(!user_may_decide($req, $approver2, 0), 'another user may not');
+    *Sauron::Approval::update_host = $real;
+    my ($st, $msg) = record_approval_decision_web($req, $approver, 'A', 'again');
+    is($st, 'ok', 'applied again') or diag($msg);
+    del_level($level1);
+};
+
+subtest 'a rejection that was not completed is completed' => sub {
+    add_level($level1, 1, $approver, $approver2);
+    my $before = info_of();
+    my $req = submit_modify('half-rejected');
+    # the rejection is stored, rejecting the request failed
+    db_exec("UPDATE dns_change_approvals SET decision='R', reason='no' " .
+            "WHERE request_id=$req AND user_id=$approver");
+    as_user($approver2);
+    my ($st, $msg) = record_approval_decision_web($req, $approver2, 'A', 'ok');
+    is($st, 'rejected', 'the request is rejected') or diag($msg);
+    is(info_of(), $before, 'change not applied');
     del_level($level1);
 };
 
