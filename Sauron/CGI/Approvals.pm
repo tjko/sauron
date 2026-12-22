@@ -1132,15 +1132,23 @@ sub add_level {
 sub update_level {
   my ($rec) = @_;
   my $user = _audit_user();
+  my @old;
+  db_query("SELECT policy_id, level_order FROM approval_levels WHERE id = " .
+           int($rec->{id}), \@old);
   my $res = db_exec("UPDATE approval_levels SET " .
-                 "level_order=" . $rec->{level_order} . ", " .
+                 "level_order=" . int($rec->{level_order}) . ", " .
                  "level_type=" . db_encode_str($rec->{level_type}) . ", " .
                  "name=" . db_encode_str($rec->{name}) . ", " .
                  "comment=" . db_encode_str($rec->{comment}) . ", " .
                  "mdate=CURRENT_TIMESTAMP, muser=" . db_encode_str($user) .
-                 " WHERE id=" . $rec->{id});
-  # pending requests of a renumbered level move on
-  _level_policy_changed($rec->{id}) if ($res >= 0);
+                 " WHERE id=" . int($rec->{id}));
+  # pending requests of a renumbered level keep their level
+  if ($res >= 0 && @old > 0 && $old[0][1] != int($rec->{level_order})) {
+    db_exec("UPDATE dns_change_requests SET current_level = " .
+            int($rec->{level_order}) . " WHERE status = 'P' " .
+            "AND policy_id = " . int($old[0][0]) .
+            " AND current_level = " . int($old[0][1]));
+  }
   return $res;
 }
 
@@ -1148,17 +1156,10 @@ sub delete_level {
   my ($id) = @_;
   my @q;
   db_query("SELECT policy_id FROM approval_levels WHERE id = " . int($id), \@q);
-  my $res = db_exec("DELETE FROM approval_levels WHERE id = " . $id);
+  my $res = db_exec("DELETE FROM approval_levels WHERE id = " . int($id));
   # pending requests of the deleted level move on to the next one
   approval_levels_changed($q[0][0]) if ($res >= 0 && @q > 0);
   return $res;
-}
-
-sub _level_policy_changed {
-  my ($level_id) = @_;
-  my @q;
-  db_query("SELECT policy_id FROM approval_levels WHERE id = " . int($level_id), \@q);
-  approval_levels_changed($q[0][0]) if (@q > 0);
 }
 
 sub get_approver {

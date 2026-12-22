@@ -2,13 +2,17 @@
 
 	- Approval workflow: a change was applied with no (or not all)
 	  approvals when its policy had levels but no level 1 (levels
-	  numbered from 2, or level 1 deleted), or when reading the levels
-	  failed. A request now starts at the first level of its policy;
-	  deleting or renumbering the level of a waiting request moves it
-	  on to the next level and asks its approvers; a failed read
-	  cancels the request at submission and otherwise leaves it
-	  waiting (deciding again goes on). Only a policy without levels
-	  applies the change at submission [svamberg]
+	  numbered from 2, or level 1 deleted), when reading the levels
+	  failed, or when an AND level lacked the entry of an approver.
+	  A request now starts at the first level of its policy; an AND
+	  level needs every approver of the level; a renumbered level
+	  keeps its waiting requests and a deleted one passes them on to
+	  the next level (a superuser can reject a request with no level
+	  left); a failed read cancels the request at submission and
+	  otherwise leaves it waiting (the same decision again goes on).
+	  Deleting a level no longer takes the level id into the SQL
+	  unchecked. Only a policy without levels applies the change at
+	  submission [svamberg]
 
 	- Approval workflow: an approved request whose change could not be
 	  applied stayed pending for ever, as every approver had already
