@@ -24,7 +24,21 @@ $VERSION = '1.0';
 	send_reminder_emails
 	get_zone_pending_requests
 	get_user_pending_approvals
+	request_apply_failed
 );
+
+# pg_advisory_lock() key space of apply_change() (key 2: request id)
+use constant APPLY_LOCK_KEY => 0x5341;
+# hosts columns of get_host() written back by update_host(); compared by
+# _host_changed_since_submission(), as some changes leave mdate as it is
+# (expire-hosts, template/group deletion, delete_host() of another host).
+# Not type: Enable sets it in the copy before the request is submitted,
+# and only update_host() changes it.
+use constant HOST_CHECK_FIELDS =>
+	qw(zone domain ttl class grp alias cname_txt hinfo_hw hinfo_sw
+	   wks mx rp_mbox rp_txt router prn ether ether_alias info location
+	   dept huser model serial misc comment expiration asset_id flags
+	   email duid iaid);
 
 my %host_type_aliases = (
 	0 => ['ANY'],
@@ -243,7 +257,24 @@ sub record_decision {
 
 # record_approval_decision_web(request_id, user_id, decision, reason) -> (status, message)
 # Web-based approval without tokens - user must be logged in and authorized
+# Decisions on a request are taken one at a time (the lock of
+# apply_change()), so a decision racing an apply sees the new status.
 sub record_approval_decision_web {
+	my ($request_id, $user_id, $decision, $reason) = @_;
+	my @res;
+
+	return ('error', 'Invalid request ID')
+	  unless (defined $request_id && $request_id =~ /^\d+\z/ && $request_id > 0);
+	# do not wait: another approver's apply may take long (e-mails)
+	return ('error', 'Request is busy, try again')
+	  unless (_lock_request($request_id, 1));
+	@res = _record_approval_decision_web($request_id, $user_id, $decision,
+					     $reason);
+	_unlock_request($request_id);
+	return @res;
+}
+
+sub _record_approval_decision_web {
 	my ($request_id, $user_id, $decision, $reason) = @_;
 	my (@rq, @req, @lv, @all);
 	my ($policy_id, $current_level, $level_id, $level_order, $level_type);
@@ -254,24 +285,41 @@ sub record_approval_decision_web {
 	return ('error', 'Invalid user ID') unless ($user_id > 0);
 
 	# Get request details
-	db_query("SELECT policy_id, current_level FROM dns_change_requests WHERE id = \$1", \@rq, $request_id);
+	db_query("SELECT policy_id, current_level, status FROM dns_change_requests WHERE id = \$1", \@rq, $request_id);
 	return ('error', 'Request not found') unless (@rq > 0);
-	($policy_id, $current_level) = @{$rq[0]};
+	($policy_id, $current_level, my $req_status) = @{$rq[0]};
+	return ('error', 'Request is no longer pending') unless ($req_status eq 'P');
+
+	my $is_superuser = (defined $main::state{superuser} && $main::state{superuser} eq 'yes');
 
 	# Get current approval level
 	db_query("SELECT id, level_order, level_type FROM approval_levels " .
 		 "WHERE policy_id = \$1 AND level_order = \$2", \@lv,
 		 $policy_id, $current_level);
-	return ('error', 'Level not found') unless (@lv > 0);
+	my $apply_failed = request_apply_failed($request_id);
+	if (@lv == 0) {
+		# no approval level: a superuser may apply again (or close) a
+		# request whose apply failed, e.g. at submission
+		return ('error', 'Level not found')
+		  unless ($is_superuser && $apply_failed);
+		return _retry_or_close($request_id, undef, $user_id, $decision,
+				       $reason);
+	}
 	($level_id, $level_order, $level_type) = @{$lv[0]};
 
 	# Verify user is approver for this level (security check)
-	my $is_superuser = (defined $main::state{superuser} && $main::state{superuser} eq 'yes');
 	unless ($is_superuser) {
 		my @approver_check;
 		db_query("SELECT user_id FROM approval_level_approvers WHERE level_id = \$1 AND user_id = \$2",
 			 \@approver_check, $level_id, $user_id);
 		return ('error', 'User is not an approver for this level') unless (@approver_check > 0);
+	}
+
+	# Applying the approved change failed: Approve tries again, Reject
+	# closes the request.
+	if ($apply_failed) {
+		return _retry_or_close($request_id, $level_order, $user_id,
+				       $decision, $reason);
 	}
 
 	# Ensure there is a pending approval entry for this user
@@ -361,16 +409,81 @@ sub record_approval_decision_web {
 }
 
 
-# apply_change(request_id) -> 1/0
+# apply_change(request_id[, check_host]) -> 1/0
+# Applies a pending request; with check_host not over a host changed
+# since the submission (see _host_changed_since_submission()). One apply at a time per request: two
+# approvers deciding at once must not apply the change twice.
+# Runs its own transaction: do not call it inside db_begin() or with
+# db_ignore_begin_and_commit(1).
+# Returns 1 when the request is (or already was) applied.
 sub apply_change {
+	my ($request_id, $check_host) = @_;
+	my (@st, $res);
+
+	return 0 unless ($request_id =~ /^\d+\z/ && $request_id > 0);
+	# A failure leaves an 'X' event, so that the request counts as
+	# failed (request_apply_failed()) and can be applied again.
+	unless (_lock_request($request_id)) {
+		_audit($request_id, undef, 'system', 'X', undef,
+		       'Apply failed: cannot lock the request');
+		return 0;
+	}
+	if (db_query("SELECT status FROM dns_change_requests WHERE id = \$1",
+		     \@st, $request_id) < 0) {
+		_audit($request_id, undef, 'system', 'X', undef,
+		       'Apply failed: database error');
+		$res = 0;
+	} elsif (@st > 0 && $st[0][0] eq 'P') {
+		$res = _apply_change($request_id, $check_host);
+	} else {
+		$res = (@st > 0 && $st[0][0] eq 'A' ? 1 : 0);
+	}
+	_unlock_request($request_id);
+	return $res;
+}
+
+# _lock_request(request_id) -> 1/0, _unlock_request(request_id)
+# Session lock serializing decisions, apply_change() and
+# _reject_request() of a request; waits for the other process, or with
+# nowait returns 0 when another process holds the lock. The
+# lock may be taken again by its holder (nested calls), each
+# _lock_request() needs its _unlock_request().
+sub _lock_request {
+	my ($request_id, $nowait) = @_;
+	my @lk;
+
+	if (db_query("SELECT " . ($nowait ? "pg_try_advisory_lock" :
+				  "pg_advisory_lock") . "(\$1, \$2)", \@lk,
+		     APPLY_LOCK_KEY, $request_id) < 0) {
+		write2log("approval: cannot lock request $request_id");
+		return 0;
+	}
+	# pg_try_advisory_lock(): false when another session holds it
+	return 0 if ($nowait && !(@lk > 0 && $lk[0][0] && $lk[0][0] ne 'f'));
+	return 1;
+}
+
+sub _unlock_request {
 	my ($request_id) = @_;
+	my @lk;
+
+	db_query("SELECT pg_advisory_unlock(\$1, \$2)", \@lk,
+		 APPLY_LOCK_KEY, $request_id);
+}
+
+sub _apply_change {
+	my ($request_id, $check_host) = @_;
 	my (@rq, @usr, @srv);
 	my ($operation, $host_id, $change_data, $original_data, $requestor_id, $zone_id);
 	my ($requestor_name, $status, $conflict_msg, $check_failed);
 
 	db_query("SELECT requestor_id, operation, host_id, change_data, original_data, zone_id " .
 		 "FROM dns_change_requests WHERE id = \$1", \@rq, $request_id);
-	return 0 unless (@rq > 0);
+	unless (@rq > 0) {
+		_audit($request_id, undef, 'system', 'X', undef,
+		       'Apply failed: cannot read the request');
+		return 0;
+	}
 	($requestor_id, $operation, $host_id, $change_data, $original_data, $zone_id) = @{$rq[0]};
 
 	db_query("SELECT username FROM users WHERE id = \$1", \@usr, $requestor_id);
@@ -409,22 +522,61 @@ sub apply_change {
 		return 0;
 	}
 
-	if ($operation eq 'A') {
-		$status = add_host($rec);
-	} elsif ($operation eq 'M') {
-		$rec->{id} = $host_id if ($host_id > 0 && !defined $rec->{id});
-		$status = update_host($rec);
-	} else {
-		$status = delete_host($host_id);
+	# The host change and the request status in one transaction: a
+	# change applied while the request stays pending would be applied
+	# again by the next Approve.
+	db_begin();
+	my ($err, $died);
+	if ($check_host) {
+		# the host row stays locked until the commit: an edit
+		# committed after this check waits for the change
+		my $changed = _host_changed_since_submission($request_id, 1);
+		$err = 'Apply failed: cannot check the host'
+		  if ($changed < 0);
+		$err = 'Apply failed: the host has changed or was ' .
+		  'deleted since the request was submitted'
+		  if ($changed > 0);
+	}
+	unless (defined $err) {
+		db_ignore_begin_and_commit(1);
+		$died = !eval {
+			if ($operation eq 'A') {
+				$status = add_host($rec);
+			} elsif ($operation eq 'M') {
+				$rec->{id} = $host_id if ($host_id > 0 && !defined $rec->{id});
+				$status = update_host($rec);
+			} else {
+				$status = delete_host($host_id);
+			}
+			1;
+		};
+		db_ignore_begin_and_commit(0);
 	}
 
-	if ($status < 0) {
-		write2log("approval: apply failed for request $request_id (status $status)");
-		_audit($request_id, undef, 'system', 'X', undef, "Apply failed with error code $status");
+	if (defined $err) {
+		# host check failed
+	} elsif ($died) {
+		# the die message (file paths) only to the log
+		my $msg = $@;
+		$msg =~ s/\s+\z//;
+		write2log("approval: apply died for request $request_id: $msg");
+		$err = 'Apply failed: internal error';
+	} elsif ($status < 0) {
+		$err = "Apply failed with error code $status";
+	} elsif (db_exec("UPDATE dns_change_requests SET status = 'A' " .
+			 "WHERE id = " . $request_id) < 0) {
+		$err = 'Apply failed: cannot update the request status';
+	}
+	if (defined $err) {
+		db_rollback();
+	} elsif (db_commit() < 0) {
+		$err = 'Apply failed: ' . db_lasterrormsg();
+	}
+	if (defined $err) {
+		write2log("approval: $err (request $request_id)");
+		_audit($request_id, undef, 'system', 'X', undef, $err);
 		return 0;
 	}
-
-	db_exec("UPDATE dns_change_requests SET status = 'A' WHERE id = " . $request_id);
 	_audit($request_id, undef, 'system', 'P', undef, 'Applied');
 	_send_decision_email($request_id, 'A');
 	return 1;
@@ -504,9 +656,120 @@ sub _advance_or_apply {
 	return ('error', 'Failed to apply change');
 }
 
+# _retry_or_close(request_id, level_order, user_id, decision, reason)
+# For an approved request still pending because applying it failed:
+# 'A' applies it again, 'R' rejects (closes) it.
+# Returns (status, message) as record_approval_decision_web().
+sub _retry_or_close {
+	my ($request_id, $level_order, $user_id, $decision, $reason) = @_;
+	my @user_info;
+
+	db_query("SELECT username FROM users WHERE id = \$1", \@user_info, $user_id);
+	my $user_name = (@user_info > 0 ? $user_info[0][0] : '');
+
+	return _reject_request($request_id, $reason, $user_id, $user_name)
+	  if ($decision eq 'R');
+
+	# The change is the record submitted back then: do not apply it over
+	# a host changed since (by hand or by another request). This check
+	# only gives the message; apply_change() checks again under a lock.
+	my $changed = _host_changed_since_submission($request_id);
+	return ('error', 'Cannot check the host, try again')
+	  if ($changed < 0);
+	return ('error', 'The host has changed or was deleted since the ' .
+		'request was submitted. Reject this request and submit ' .
+		'the change again.')
+	  if ($changed > 0);
+
+	_audit($request_id, $user_id, $user_name, 'A', $level_order,
+	       'Apply again: ' . (defined $reason ? $reason : ''));
+	# the request was approved: only apply it, a level added since then
+	# does not apply to it
+	return ('ok', 'Applied') if (apply_change($request_id, 1));
+	return ('error', 'Failed to apply change');
+}
+
+# _host_changed_since_submission(request_id[, lock]) -> 1/0/-1
+# 1 when the host of a Modify or Delete request was modified or deleted
+# after the request copied it (original_data, a get_host() record with
+# mdate): mdate or a field of HOST_CHECK_FIELDS differs; -1 when a query
+# failed. With lock (inside a transaction) the host row stays locked
+# (FOR UPDATE) until the transaction ends.
+# Not seen: an edit within the same second as the copy that changes
+# only the entries of the host (IPs, MX, ...); mdate has one-second
+# resolution and the entries are not compared.
+sub _host_changed_since_submission {
+	my ($request_id, $lock) = @_;
+	my (@rq, @h);
+
+	return -1 if (db_query("SELECT operation, host_id, original_data " .
+			       "FROM dns_change_requests WHERE id = \$1",
+			       \@rq, $request_id) < 0);
+	return 0 unless (@rq > 0 && $rq[0][0] =~ /^[MD]$/ && $rq[0][1] > 0);
+	my $orig = _deserialize($rq[0][2]);
+	# no copied mdate key: data not from get_host(), nothing to compare
+	return 0 unless (ref($orig) eq 'HASH' && exists $orig->{mdate});
+	return -1 if (db_query("SELECT mdate FROM hosts WHERE id = \$1" .
+			       ($lock ? " FOR UPDATE" : ""),
+			       \@h, $rq[0][1]) < 0);
+	# a deleted host: update_host() of zero rows would still succeed
+	return 1 unless (@h > 0);
+	# mdate is NULL (empty in the copy) until the host is first modified
+	my $then = (defined $orig->{mdate} && $orig->{mdate} =~ /^\d+\z/ ?
+		    $orig->{mdate} : '');
+	my $now = (defined $h[0][0] ? $h[0][0] : '');
+	return 1 if ($now ne $then);
+
+	my %cur;
+	return -1 if (get_host($rq[0][1], \%cur) < 0);
+	foreach my $f (HOST_CHECK_FIELDS) {
+		next unless (exists $orig->{$f});
+		# a static alias gets alias from a lookup by name, which
+		# may pick another one of equal names
+		next if ($f eq 'alias' && $orig->{static_alias});
+		my $c = (defined $cur{$f} ? $cur{$f} : '');
+		my $o = (defined $orig->{$f} ? $orig->{$f} : '');
+		return 1 if ($c ne $o);
+	}
+	return 0;
+}
+
+# request_apply_failed(request_id) -> 1/0
+# 1 when applying the approved change failed and nothing happened since:
+# the request is pending and its last event (other than an email or a
+# retry, which ends with 'X' or 'P' unless it could not run at all) is
+# an error ('X', written by apply_change()). Approve (see
+# record_approval_decision_web()) tries again, Reject closes it.
+sub request_apply_failed {
+	my ($request_id) = @_;
+	my @q;
+
+	return 0 unless ($request_id =~ /^\d+\z/ && $request_id > 0);
+	return 0 if (db_query("SELECT r.status, " .
+			      "(SELECT l.event FROM dns_change_audit_log l " .
+			      "WHERE l.request_id = r.id AND l.event <> 'E' " .
+			      "AND NOT (l.event = 'A' AND " .
+			      "l.message LIKE 'Apply again:%') " .
+			      "ORDER BY l.id DESC LIMIT 1) " .
+			      "FROM dns_change_requests r WHERE r.id = \$1",
+			      \@q, $request_id) < 0);
+	return (@q > 0 && $q[0][0] eq 'P' &&
+		defined $q[0][1] && $q[0][1] eq 'X' ? 1 : 0);
+}
+
 sub _reject_request {
 	my ($request_id, $reason, $user_id, $user_name) = @_;
-	db_exec("UPDATE dns_change_requests SET status = 'R' WHERE id = " . $request_id);
+	my $res;
+
+	# not while the change is being applied, and only a pending request
+	return ('error', 'Request is busy, try again') unless (_lock_request($request_id));
+	$res = db_exec("UPDATE dns_change_requests SET status = 'R' " .
+		       "WHERE id = " . $request_id . " AND status = 'P' " .
+		       # RETURNING: both backends count the rows (DB-Pg
+		       # returns 0 for a plain UPDATE)
+		       "RETURNING id");
+	_unlock_request($request_id);
+	return ('error', 'Request is no longer pending') unless ($res > 0);
 	_audit($request_id, $user_id, $user_name, 'R', undef, $reason);
 	_send_decision_email($request_id, 'R');
 	return ('rejected', 'Request rejected');
