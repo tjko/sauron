@@ -225,10 +225,20 @@ sub submit_change_request {
 
 	# no level (to wait at): apply the change now, unless a level was
 	# added meanwhile (read again under the lock); a failure leaves an
-	# 'X' event (request_apply_failed())
-	if ($r == 0 && _lock_request($request_id)) {
-		process_approval_level($request_id);
-		_unlock_request($request_id);
+	# 'X' event (request_apply_failed()), also when the lock or the
+	# levels cannot be read, so a superuser can apply it again
+	if ($r == 0) {
+		my $ar = -1;
+		if (_lock_request($request_id)) {
+			$ar = process_approval_level($request_id);
+			_unlock_request($request_id);
+		}
+		if ($ar < 0) {
+			write2log("approval: request $request_id not applied: " .
+				  "database error");
+			_audit($request_id, undef, 'system', 'X', undef,
+			       'Cannot apply the change: database error');
+		}
 	}
 
 	return $request_id;
@@ -767,9 +777,9 @@ sub process_approval_level {
 	unless ($lvl) {
 		return (apply_change($request_id, $check_host) ? 2 : 3)
 		  unless ($no_apply);
-		return 4 if (@$done);
-		# the level it waited at was deleted: the approvers of the
-		# last level decide now
+		# the last level passed now, or the level it waited at was
+		# deleted: the approvers of the last level decide now
+		# (current_level, a cache, follows)
 		my @last;
 		return _level_error($request_id)
 		  if (db_query("SELECT MAX(l.level_order), " .
@@ -778,7 +788,9 @@ sub process_approval_level {
 			       "dns_change_requests r WHERE r.id = \$1 AND " .
 			       "l.policy_id = r.policy_id", \@last,
 			       $request_id) < 0);
-		return 0 unless (@last > 0 && defined $last[0][0] && !$last[0][1]);
+		return (@$done ? 4 : 0)
+		  unless (@last > 0 && defined $last[0][0] &&
+			  (@$done || !$last[0][1]));
 		return _level_error($request_id)
 		  if (db_exec("UPDATE dns_change_requests SET current_level = " .
 			      int($last[0][0]) . " WHERE id = " .
@@ -828,9 +840,11 @@ sub _level_passed {
 # _request_deciders(request_id) -> (mode, level, [user ids])
 # Who decides on a pending request now (a superuser always may):
 #  'retry': applying the approved change failed; the approvers of the
-#           level that approved it last (current_level, kept since)
+#           level that passed last (dns_change_passed_levels; for a
+#           request without one, the level at current_level), also
+#           when the levels were renumbered or added since
 #  'final': every level approved it, the change is not applied; the
-#           approvers of the level at current_level
+#           approvers of the last level of the policy
 #  'level': the approvers of the level it waits at
 #  'error': a query failed
 sub _request_deciders {
@@ -842,12 +856,21 @@ sub _request_deciders {
 	my ($lvl, $err) = ($failed ? (undef, 0) : _request_level($request_id));
 	return ('error', undef, []) if ($err < 0);
 	return ('level', $lvl, $lvl->{approvers}) if ($lvl);
+	my $last = "(SELECT l.id FROM approval_levels l, " .
+	  "dns_change_requests r WHERE r.id = \$1 AND " .
+	  "l.policy_id = r.policy_id ";
+	my $level = ($failed ?
+		     "COALESCE((SELECT l.id FROM dns_change_passed_levels p, " .
+		     "approval_levels l WHERE p.request_id = \$1 AND " .
+		     "l.id = p.level_id ORDER BY p.passed_at DESC, " .
+		     "l.level_order DESC, l.id DESC LIMIT 1), " . $last .
+		     "AND l.level_order = r.current_level " .
+		     "ORDER BY l.id DESC LIMIT 1))" :
+		     $last . "ORDER BY l.level_order DESC, l.id DESC LIMIT 1)");
 	return ('error', undef, [])
-	  if (db_query("SELECT a.user_id FROM dns_change_requests r, " .
-		       "approval_levels l, approval_level_approvers a " .
-		       "WHERE r.id = \$1 AND l.policy_id = r.policy_id " .
-		       "AND l.level_order = r.current_level " .
-		       "AND a.level_id = l.id", \@ap, $request_id) < 0);
+	  if (db_query("SELECT a.user_id FROM approval_level_approvers a " .
+		       "WHERE a.level_id = $level ORDER BY a.user_id",
+		       \@ap, $request_id) < 0);
 	return (($failed ? 'retry' : 'final'), undef, [map { $_->[0] } @ap]);
 }
 

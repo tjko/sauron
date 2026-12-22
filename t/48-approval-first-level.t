@@ -707,6 +707,81 @@ subtest 'a zone admin changes only the policies of the selected zone' => sub {
     del_level($level1);
 };
 
+subtest 'a level change that completes the last level' => sub {
+    add_level($level1, 1, $approver);
+    add_level($level2, 2, $approver2, $other2);
+    my $before = info_of();
+    my $req = submit_modify('last-completed');
+    as_user($approver);
+    record_approval_decision_web($req, $approver, 'A', 'ok');
+    as_user($approver2);
+    record_approval_decision_web($req, $approver2, 'A', 'ok');
+    is(level_of($req), 2, 'waits at the AND level 2');
+    ok(Sauron::CGI::Approvals::update_level(
+           { id => $level2, level_order => 3, level_type => 'O',
+             name => 'or now', comment => '' }) >= 0,
+       'level 2 is an OR level with order 3 now');
+    is(status_of($req), 'P', 'not applied');
+    is(info_of(), $before, 'change not applied');
+    is(level_of($req), 3, 'current level follows');
+    ok(user_may_decide($req, $approver2, 0),
+       'the approver of the last level may decide');
+    ok(!user_may_decide($req, $approver, 0), 'level 1 approver may not');
+    my ($st, $msg) = record_approval_decision_web($req, $approver2, 'A',
+                                                  'apply');
+    is($st, 'ok', 'applied') or diag($msg);
+    is(info_of(), 'last-completed', 'change applied');
+    del_level($level2);
+    del_level($level1);
+};
+
+subtest 'the retry stays with the level that approved last' => sub {
+    add_level($level1, 1, $approver);
+    add_level($level2, 2, $approver2);
+    my $req = submit_modify('retry-kept');
+    as_user($approver);
+    record_approval_decision_web($req, $approver, 'A', 'ok');
+    {
+        no warnings 'redefine';
+        local *Sauron::Approval::update_host = sub { return -99; };
+        as_user($approver2);
+        record_approval_decision_web($req, $approver2, 'A', 'ok');
+    }
+    ok(request_apply_failed($req), 'apply failed');
+    renumber($level1, 3);
+    renumber($level2, 1);
+    ok(user_may_decide($req, $approver2, 0),
+       'levels swapped: the last approver still may retry');
+    ok(!user_may_decide($req, $approver, 0), 'the other one may not');
+    renumber($level2, 5);
+    ok(user_may_decide($req, $approver2, 0),
+       'level renumbered past all: still may retry');
+    as_user($approver2);
+    my ($st, $msg) = record_approval_decision_web($req, $approver2, 'A',
+                                                  'again');
+    is($st, 'ok', 'applied again') or diag($msg);
+    is(info_of(), 'retry-kept', 'change applied');
+    del_level($level2);
+    del_level($level1);
+};
+
+subtest 'a lock failure at submission leaves a failed request' => sub {
+    my $req;
+    {
+        no warnings 'redefine';
+        local *Sauron::Approval::_lock_request = sub { return 0; };
+        $req = submit_modify('lock-failed');
+    }
+    ok($req, 'request saved');
+    is(status_of($req), 'P', 'not applied');
+    ok(request_apply_failed($req), 'counts as failed');
+    as_user($other, 1);
+    my ($st, $msg) = record_approval_decision_web($req, $other, 'A',
+                                                  'again');
+    is($st, 'ok', 'a superuser applies it') or diag($msg);
+    is(info_of(), 'lock-failed', 'change applied');
+};
+
 subtest 'a policy without levels applies the change at once' => sub {
     my $req = submit_modify('no-levels');
     is(status_of($req), 'A', 'request applied');
