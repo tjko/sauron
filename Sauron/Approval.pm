@@ -26,6 +26,7 @@ $VERSION = '1.0';
 	get_user_pending_approvals
 	request_apply_failed
 	approval_levels_changed
+	request_level_approvers
 );
 
 # pg_advisory_lock() key space of apply_change() (key 2: request id)
@@ -200,106 +201,19 @@ sub submit_change_request {
 	if (process_approval_level($request_id) < 0) {
 		# not left pending with nobody asked: cancel it, the user
 		# is told that submitting failed
-		db_exec("UPDATE dns_change_requests SET status = 'C' " .
-			"WHERE id = " . int($request_id) . " AND status = 'P'");
+		if (db_exec("UPDATE dns_change_requests SET status = 'C' " .
+			    "WHERE id = " . int($request_id) .
+			    " AND status = 'P'") < 0) {
+			write2log("approval: cannot cancel request " .
+				  "$request_id, nobody was asked to " .
+				  "approve it: " . db_lasterrormsg());
+		}
 		_audit($request_id, undef, 'system', 'C', undef,
 		       'Cancelled: cannot read the approval levels');
 		return undef;
 	}
 
 	return $request_id;
-}
-
-
-# process_approval_level(request_id) - Send approval emails to approvers (web-based, no tokens)
-# Moves the request to its current level, or the next one when that is
-# gone, and asks its approvers; applies the change when the policy has
-# no level (left). Returns -1 when the levels or approvers cannot be
-# read (nothing applied), else 1, or the result of apply_change().
-# With no_apply it never applies (0 when no level is left).
-sub process_approval_level {
-	my ($request_id, $no_apply) = @_;
-	my (@rq, @lv, @ap);
-	my ($policy_id, $current_level, $level_id, $level_order, $level_type);
-
-	# a failed query leaves the request pending: never apply it
-	# without the approvals
-	return _level_error($request_id)
-	  if (db_query("SELECT policy_id, current_level, status " .
-		       "FROM dns_change_requests WHERE id = \$1",
-		       \@rq, $request_id) < 0);
-	return 0 unless (@rq > 0 && $rq[0][2] eq 'P');
-	($policy_id, $current_level) = @{$rq[0]};
-
-	my $from = $current_level;
-	while (1) {
-		# this level, or the next one: the level may have been
-		# deleted since (a request starts at the first level of
-		# its policy)
-		@lv = ();
-		return _level_error($request_id)
-		  if (db_query("SELECT id, level_order, level_type " .
-			       "FROM approval_levels WHERE policy_id = \$1 " .
-			       "AND level_order >= \$2 " .
-			       "ORDER BY level_order LIMIT 1", \@lv,
-			       $policy_id, $from) < 0);
-
-		# no level (left): approved, apply the change
-		if (@lv == 0) {
-			return 0 if ($no_apply);
-			return apply_change($request_id);
-		}
-		($level_id, $level_order, $level_type) = @{$lv[0]};
-
-		# a level approved already (renumbered after its
-		# decisions): the next one
-		my $st = _level_state($request_id, $level_id, $level_type);
-		return _level_error($request_id) unless (defined $st);
-		last unless ($st eq 'A');
-		$from = $level_order + 1;
-	}
-
-	# the approvers first: a request is not moved to a level whose
-	# approvers cannot be asked
-	@ap = ();
-	return _level_error($request_id)
-	  if (db_query("SELECT user_id FROM approval_level_approvers " .
-		       "WHERE level_id = \$1", \@ap, $level_id) < 0);
-	if ($level_order != $current_level) {
-		return _level_error($request_id)
-		  if (db_exec("UPDATE dns_change_requests " .
-			      "SET current_level = " . int($level_order) .
-			      " WHERE id = " . int($request_id)) < 0);
-	}
-	return 0 unless (@ap > 0);
-
-	# Create placeholder entries and send approval emails to all approvers
-	for my $ai (0..$#ap) {
-		my $user_id = $ap[$ai][0];
-		
-		# Create placeholder approval entry for each approver at this
-		# level; not again for one who has an entry (a request moved
-		# to a renumbered level), an AND level would wait for ever
-		my $res = db_exec("INSERT INTO dns_change_approvals " .
-			 "(request_id, level_id, user_id) " .
-			 "SELECT " . int($request_id) . "," . int($level_id) .
-			 "," . int($user_id) . " WHERE NOT EXISTS " .
-			 "(SELECT 1 FROM dns_change_approvals " .
-			 "WHERE request_id = " . int($request_id) .
-			 " AND level_id = " . int($level_id) .
-			 " AND user_id = " . int($user_id) . ") RETURNING id");
-		if ($res < 0) {
-			write2log("approval: failed to create approval record for request $request_id, user $user_id");
-			next;
-		}
-		# (RETURNING: a row count with both database backends)
-		next if ($res == 0);
-		
-		# Send email with link to web form
-		_send_approval_email($request_id, $user_id);
-	}
-
-	return 1;
 }
 
 
@@ -331,164 +245,128 @@ sub record_approval_decision_web {
 
 sub _record_approval_decision_web {
 	my ($request_id, $user_id, $decision, $reason) = @_;
-	my (@rq, @lv);
-	my ($policy_id, $current_level, $level_id, $level_order, $level_type);
+	my (@rq, @tok, @user_info);
 
 	return ('error', 'Invalid decision') unless ($decision =~ /^[AR]$/);
 	return ('error', 'Invalid request ID') unless ($request_id > 0);
 	return ('error', 'Invalid user ID') unless ($user_id > 0);
 
 	# Get request details
-	db_query("SELECT policy_id, current_level, status FROM dns_change_requests WHERE id = \$1", \@rq, $request_id);
+	return ('error', 'Cannot read the request, try again')
+	  if (db_query("SELECT status, policy_id, current_level " .
+		       "FROM dns_change_requests WHERE id = \$1",
+		       \@rq, $request_id) < 0);
 	return ('error', 'Request not found') unless (@rq > 0);
-	($policy_id, $current_level, my $req_status) = @{$rq[0]};
-	return ('error', 'Request is no longer pending') unless ($req_status eq 'P');
+	return ('error', 'Request is no longer pending') unless ($rq[0][0] eq 'P');
 
 	my $is_superuser = (defined $main::state{superuser} && $main::state{superuser} eq 'yes');
-
-	# Get current approval level, or the next one when it was deleted
-	return ('error', 'Cannot read the approval levels, try again')
-	  if (db_query("SELECT id, level_order, level_type " .
-		       "FROM approval_levels WHERE policy_id = \$1 " .
-		       "AND level_order >= \$2 ORDER BY level_order LIMIT 1",
-		       \@lv, $policy_id, $current_level) < 0);
-	my $apply_failed = request_apply_failed($request_id);
-	if (@lv == 0) {
-		# no approval level: a superuser may apply again (or close) a
-		# request whose apply failed, e.g. at submission
-		return _retry_or_close($request_id, undef, $user_id, $decision,
-				       $reason) if ($is_superuser && $apply_failed);
-		# its levels were deleted: a superuser may close it
-		if ($is_superuser && $decision eq 'R') {
-			my @u;
-			db_query("SELECT username FROM users WHERE id = \$1",
-				 \@u, $user_id);
-			return _reject_request($request_id, $reason, $user_id,
-					       (@u > 0 ? $u[0][0] : ''));
-		}
-		return ('error', 'Level not found');
-	}
-	($level_id, $level_order, $level_type) = @{$lv[0]};
-
-	# Verify user is approver for this level (security check)
-	unless ($is_superuser) {
-		my @approver_check;
-		db_query("SELECT user_id FROM approval_level_approvers WHERE level_id = \$1 AND user_id = \$2",
-			 \@approver_check, $level_id, $user_id);
-		return ('error', 'User is not an approver for this level') unless (@approver_check > 0);
-	}
-
-	if ($level_order != $current_level && !$apply_failed) {
-		# its level was deleted: move the request on and ask the
-		# approvers of this one (never applies here)
-		return ('error', 'Cannot read the approval levels, try again')
-		  if (process_approval_level($request_id, 1) < 0);
-	}
-
-	# Applying the approved change failed: Approve tries again, Reject
-	# closes the request.
-	if ($apply_failed) {
-		return _retry_or_close($request_id, $level_order, $user_id,
-				       $decision, $reason);
-	}
-
-	# Ensure there is a pending approval entry for this user
-	my ($token_id, $already);
-	my (@tok_pending, @tok_done);
-	db_query("SELECT id FROM dns_change_approvals " .
-		 "WHERE request_id = \$1 AND level_id = \$2 AND user_id = \$3 AND decision IS NULL " .
-		 "ORDER BY id LIMIT 1",
-		 \@tok_pending, $request_id, $level_id, $user_id);
-	if (@tok_pending > 0) {
-		$token_id = $tok_pending[0][0];
-	} else {
-		db_query("SELECT id, decision FROM dns_change_approvals " .
-			 "WHERE request_id = \$1 AND level_id = \$2 AND user_id = \$3 AND decision IS NOT NULL " .
-			 "ORDER BY id LIMIT 1",
-			 \@tok_done, $request_id, $level_id, $user_id);
-		# decided already: the same decision only evaluates the level
-		# again, as the decision that completed it may not have moved
-		# the request on (_advance_or_apply() failed)
-		if (@tok_done > 0) {
-			return ('error', 'Decision already recorded')
-			  unless ($tok_done[0][1] eq $decision);
-			$already = 1;
-		}
-	}
-	if (!$already && !defined $token_id) {
-		my $ins = db_exec("INSERT INTO dns_change_approvals " .
-			 "(request_id, level_id, user_id) VALUES (" .
-			 $request_id . "," .
-			 $level_id . "," .
-			 $user_id . ") RETURNING id");
-		return ('error', 'Failed to create approval record') if ($ins < 0);
-		$token_id = db_lastid();
-		return ('error', 'Failed to create approval record') unless ($token_id && $token_id > 0);
-	}
-
-	# Get username for audit log
-	my @user_info;
 	db_query("SELECT username FROM users WHERE id = \$1", \@user_info, $user_id);
 	my $user_name = (@user_info > 0 ? $user_info[0][0] : '');
 
-	unless ($already) {
-		# Update decision for this approver (using approval tokens table for storage)
+	# Applying the approved change failed: Approve tries again, Reject
+	# closes the request. The approvers of the level that approved it
+	# last (current_level, kept since) or a superuser decide; a level
+	# added or changed since does not apply to it.
+	if (request_apply_failed($request_id)) {
+		my @lv;
+		db_query("SELECT l.id, l.level_order FROM approval_levels l, " .
+			 "approval_level_approvers a WHERE l.policy_id = \$1 " .
+			 "AND l.level_order = \$2 AND a.level_id = l.id " .
+			 "AND a.user_id = \$3", \@lv, $rq[0][1], $rq[0][2],
+			 $user_id) if (defined $rq[0][1] && defined $rq[0][2]);
+		return _retry_or_close($request_id,
+				       (@lv > 0 ? $lv[0][1] : undef),
+				       $user_id, $decision, $reason)
+		  if ($is_superuser || @lv > 0);
+		return ('error', ($rq[0][1] ? 'User is not an approver for this level'
+				  : 'Level not found'));
+	}
+
+	# the level the request waits at
+	my ($lvl, $err) = _request_level($request_id);
+	return ('error', 'Cannot read the approval levels, try again')
+	  if ($err < 0);
+	unless ($lvl) {
+		# every level approved it (levels deleted or changed since):
+		# a superuser applies or closes it
+		if ($is_superuser) {
+			return _reject_request($request_id, $reason, $user_id,
+					       $user_name) if ($decision eq 'R');
+			_audit($request_id, $user_id, $user_name, 'A', undef,
+			       $reason);
+			return _advance_or_apply($request_id);
+		}
+		return ('error', 'Level not found');
+	}
+	my ($level_id, $level_order) = ($lvl->{id}, $lvl->{order});
+
+	# the approvers of that level asked, current_level up to date
+	# (also when moving the request on failed before; never applies)
+	return ('error', 'Cannot read the approval levels, try again')
+	  if (process_approval_level($request_id, 1) < 0);
+
+	# Verify user is approver for this level (security check)
+	my $is_approver = grep { $_ == $user_id } @{$lvl->{approvers}};
+	unless ($is_superuser || $is_approver) {
+		# an approver of an earlier level, whose decision moved the
+		# request on
+		my @mine;
+		db_query("SELECT 1 FROM dns_change_approvals WHERE " .
+			 "request_id = \$1 AND user_id = \$2 AND " .
+			 "decision IS NOT NULL", \@mine, $request_id, $user_id);
+		return ('error', 'Decision already recorded') if (@mine > 0);
+		return ('error', 'User is not an approver for this level');
+	}
+
+	# the entry of this user at the level (one per user and level)
+	return ('error', 'Failed to create approval record')
+	  if (db_exec("INSERT INTO dns_change_approvals " .
+		      "(request_id, level_id, user_id) VALUES (" .
+		      int($request_id) . "," . int($level_id) . "," .
+		      int($user_id) . ") ON CONFLICT " .
+		      "(request_id, level_id, user_id) DO NOTHING " .
+		      "RETURNING id") < 0 ||
+	      db_query("SELECT id, decision FROM dns_change_approvals " .
+		       "WHERE request_id = \$1 AND level_id = \$2 " .
+		       "AND user_id = \$3", \@tok, $request_id, $level_id,
+		       $user_id) < 0 || @tok == 0);
+	my $already = 0;
+	if (defined $tok[0][1] && $tok[0][1] ne '') {
+		# decided already: the same decision only evaluates the
+		# level again, as the decision that completed it may not
+		# have moved the request on (_advance_or_apply() failed)
+		return ('error', 'Decision already recorded')
+		  unless ($tok[0][1] eq $decision);
+		$already = 1;
+	} else {
+		# a superuser approval completes the level (override)
 		my $res = db_exec("UPDATE dns_change_approvals SET " .
 			       "decision = " . db_encode_str($decision) . ", " .
 			       "reason = " . db_encode_str($reason) . ", " .
-			       "decided_at = CURRENT_TIMESTAMP " .
-			       "WHERE id = " . $token_id . " AND decision IS NULL");
+			       "override = " .
+			       ($is_superuser && $decision eq 'A' ? 'true' : 'false') .
+			       ", decided_at = CURRENT_TIMESTAMP " .
+			       "WHERE id = " . int($tok[0][0]) .
+			       " AND decision IS NULL RETURNING id");
 		return ('error', 'Decision already recorded') if ($res < 1);
-
 		_audit($request_id, $user_id, $user_name,
-		       ($decision eq 'A' ? 'A' : 'R'), undef, $reason);
+		       ($decision eq 'A' ? 'A' : 'R'), $level_order, $reason);
 	}
 
-	# Check all decisions at current level
-	my $state = _level_state($request_id, $level_id, $level_type);
-	return ('error', 'Cannot read the decisions, try again')
-	  unless (defined $state);
+	# any rejection rejects the request
 	return _reject_request($request_id, $reason, $user_id, $user_name)
-	  if ($state eq 'R');
-	return _advance_or_apply($request_id, $level_order) if ($state eq 'A');
-	# superuser approval overrides all pending decisions
-	return _advance_or_apply($request_id, $level_order)
-	  if ($is_superuser && $decision eq 'A');
+	  if ($decision eq 'R');
+
+	# the level approved it when the request waits at another one now
+	my ($next, $err2) = _request_level($request_id);
+	return ('error', 'Cannot read the approval levels, try again')
+	  if ($err2 < 0);
+	return _advance_or_apply($request_id)
+	  if (!$next || $next->{id} != $level_id);
 	return ('error', 'Decision already recorded') if ($already);
-	return ('pending', ($level_type eq 'O' ?
+	return ('pending', ($lvl->{type} eq 'O' ?
 			    'Waiting for other approvals at this level' :
 			    'Waiting for all approvers at this level'));
-}
-
-# _level_state(request_id, level_id, level_type) -> 'R'/'A'/'P' or undef
-# 'R' when a decision of the level rejects the request, 'A' when the
-# level approves it: one approval (OR level), or an approval of every
-# approver of the level (AND level; the approvers, not only the entries
-# made for them, so that a missing entry does not count as approved).
-# undef when a query failed.
-sub _level_state {
-	my ($request_id, $level_id, $level_type) = @_;
-	my (@d, @ap, %ok);
-
-	return undef if (db_query("SELECT user_id, decision " .
-				  "FROM dns_change_approvals " .
-				  "WHERE request_id = \$1 AND level_id = \$2",
-				  \@d, $request_id, $level_id) < 0);
-	foreach my $row (@d) {
-		next unless (defined $row->[1]);
-		return 'R' if ($row->[1] eq 'R');
-		$ok{$row->[0]} = 1 if ($row->[1] eq 'A');
-	}
-	if ($level_type eq 'O') {
-		return (%ok ? 'A' : 'P');
-	}
-	return undef if (db_query("SELECT user_id FROM approval_level_approvers " .
-				  "WHERE level_id = \$1", \@ap, $level_id) < 0);
-	return 'P' unless (@ap > 0);
-	foreach my $row (@ap) {
-		return 'P' unless ($ok{$row->[0]});
-	}
-	return 'A';
 }
 
 
@@ -674,8 +552,16 @@ sub send_reminder_emails {
 	$hours = 24 unless ($hours > 0);
 	$count = 0;
 
-	db_query("SELECT DISTINCT t.request_id, t.user_id FROM dns_change_approvals t, dns_change_requests r " .
+	# every pending request waits at its level with its approvers asked
+	# (also when that failed before, e.g. on a database error)
+	approval_sync_pending();
+
+	# entries of the level the request waits at (current_level), not
+	# of a later one (e.g. after its levels were renumbered)
+	db_query("SELECT DISTINCT t.request_id, t.user_id " .
+		 "FROM dns_change_approvals t, dns_change_requests r, approval_levels l " .
 		 "WHERE t.request_id = r.id AND r.status = 'P' AND t.decision IS NULL AND " .
+		 "l.id = t.level_id AND l.level_order = r.current_level AND " .
 		 "(t.email_sent IS NULL OR t.email_sent < (CURRENT_TIMESTAMP - (\$1 || ' hours')::interval))",
 		 \@q, $hours);
 
@@ -706,8 +592,10 @@ sub get_user_pending_approvals {
 	my ($user_id) = @_;
 	my @q;
 	db_query("SELECT t.request_id, r.zone_id, r.operation, r.cdate " .
-		 "FROM dns_change_approvals t, dns_change_requests r " .
+		 "FROM dns_change_approvals t, dns_change_requests r, approval_levels l " .
 		 "WHERE t.user_id = \$1 AND t.decision IS NULL AND t.request_id = r.id " .
+		 "AND r.status = 'P' AND l.id = t.level_id " .
+		 "AND l.level_order = r.current_level " .
 		 "ORDER BY r.cdate", \@q, $user_id);
 	return @q;
 }
@@ -715,59 +603,144 @@ sub get_user_pending_approvals {
 
 # ---- internal helpers -------------------------------------------------
 
-sub _advance_or_apply {
-	my ($request_id, $level_order) = @_;
-	my (@nxt);
+# ---- approval levels --------------------------------------------------
+# A request waits at the first level of its policy (in level_order) that
+# has not approved it. Levels may be added, deleted, renumbered or get
+# other approvers while requests wait: the level a request waits at
+# follows, and a level put before it is not skipped. current_level of
+# the request only caches the level_order of that level (lists,
+# reminders, the request page); process_approval_level() keeps it.
 
-	# a failed query must not apply a change that still waits for a
-	# level; the request stays at this one (a decision on it again
-	# goes on, see _record_approval_decision_web())
-	if (db_query("SELECT l.level_order FROM approval_levels l, dns_change_requests r " .
-		     "WHERE r.id = \$1 AND l.policy_id = r.policy_id AND l.level_order > \$2 " .
-		     "ORDER BY l.level_order LIMIT 1",
-		     \@nxt, $request_id, $level_order) < 0) {
-		_level_error($request_id);
-		return ('error', 'Cannot read the approval levels, try again');
+# _request_level(request_id) -> (level, err)
+# The level the request waits at: {id, order, type, approvers => [ids]},
+# or undef when every level approved it (or the policy has none). err
+# is -1 when a query failed (no level then), else 0.
+sub _request_level {
+	my ($request_id) = @_;
+	my (@rq, @lv, @ap, @d, %ap, %dec, %override);
+
+	return (undef, -1)
+	  if (db_query("SELECT policy_id FROM dns_change_requests " .
+		       "WHERE id = \$1", \@rq, $request_id) < 0);
+	return (undef, 0) unless (@rq > 0 && defined $rq[0][0]);
+	return (undef, -1)
+	  if (db_query("SELECT id, level_order, level_type " .
+		       "FROM approval_levels WHERE policy_id = \$1 " .
+		       "ORDER BY level_order, id", \@lv, $rq[0][0]) < 0);
+	return (undef, 0) unless (@lv > 0);
+	return (undef, -1)
+	  if (db_query("SELECT a.level_id, a.user_id " .
+		       "FROM approval_level_approvers a, approval_levels l " .
+		       "WHERE a.level_id = l.id AND l.policy_id = \$1",
+		       \@ap, $rq[0][0]) < 0);
+	return (undef, -1)
+	  if (db_query("SELECT level_id, user_id, decision, override " .
+		       "FROM dns_change_approvals WHERE request_id = \$1 " .
+		       "AND decision IS NOT NULL", \@d, $request_id) < 0);
+	push(@{$ap{$_->[0]}}, $_->[1]) for (@ap);
+	foreach my $row (@d) {
+		$dec{$row->[0]}{$row->[1]} = $row->[2];
+		$override{$row->[0]} = 1
+		  if ($row->[2] eq 'A' && defined $row->[3] &&
+		      ($row->[3] eq 't' || $row->[3] eq '1'));
+	}
+	foreach my $l (@lv) {
+		my $lvl = { id => $l->[0], order => $l->[1], type => $l->[2],
+			    approvers => ($ap{$l->[0]} || []) };
+		return ($lvl, 0)
+		  unless (_level_approved($lvl, $dec{$l->[0]} || {},
+					  $override{$l->[0]}));
+	}
+	return (undef, 0);
+}
+
+# _level_approved(level, {user_id => decision}, override) -> 1/0
+# An OR level needs the approval of one of its approvers, an AND level
+# of every approver it has now; a superuser approval (override) is
+# enough for either. A rejection or a level without approvers is not
+# approved.
+sub _level_approved {
+	my ($lvl, $dec, $override) = @_;
+	my @ap = @{$lvl->{approvers}};
+
+	return 0 if (grep { defined $_ && $_ eq 'R' } values %$dec);
+	return 1 if ($override);
+	return 0 unless (@ap > 0);
+	my $ok = grep { ($dec->{$_} // '') eq 'A' } @ap;
+	return ($lvl->{type} eq 'O' ? ($ok > 0 ? 1 : 0) :
+		($ok == @ap ? 1 : 0));
+}
+
+# process_approval_level(request_id[, no_apply]) -> code
+# Asks the approvers of the level a pending request waits at (an entry
+# and an e-mail for each approver not asked yet), or applies the change
+# when every level approved it. Returns -1 when the levels or approvers
+# cannot be read or the entries made (nothing applied), 0 when the
+# request is not pending (or, with no_apply, every level approved it:
+# it is not applied then), 1 when it waits at a level, 2 when the change
+# was applied and 3 when applying it failed.
+sub process_approval_level {
+	my ($request_id, $no_apply) = @_;
+	my @rq;
+
+	return _level_error($request_id)
+	  if (db_query("SELECT status, current_level " .
+		       "FROM dns_change_requests WHERE id = \$1",
+		       \@rq, $request_id) < 0);
+	return 0 unless (@rq > 0 && $rq[0][0] eq 'P');
+
+	my ($lvl, $err) = _request_level($request_id);
+	return _level_error($request_id) if ($err < 0);
+	unless ($lvl) {
+		return 0 if ($no_apply);
+		return (apply_change($request_id) ? 2 : 3);
 	}
 
-	if (@nxt > 0) {
-		my $next_level_order = $nxt[0][0];
-		if (db_exec("UPDATE dns_change_requests SET current_level = " .
-			    int($next_level_order) . " WHERE id = " .
-			    int($request_id)) < 0 ||
-		    process_approval_level($request_id) < 0) {
-			_level_error($request_id);
-			return ('error', 'Cannot read the approval levels, try again');
-		}
-		return ('ok', 'Advanced to next level');
+	if (!defined $rq[0][1] || $rq[0][1] != $lvl->{order}) {
+		return _level_error($request_id)
+		  if (db_exec("UPDATE dns_change_requests SET current_level = " .
+			      int($lvl->{order}) . " WHERE id = " .
+			      int($request_id)) < 0);
 	}
 
-	if (apply_change($request_id)) {
-		return ('ok', 'Approved and applied');
+	foreach my $user_id (@{$lvl->{approvers}}) {
+		# RETURNING: both backends count the rows
+		my $res = db_exec("INSERT INTO dns_change_approvals " .
+				  "(request_id, level_id, user_id) VALUES (" .
+				  int($request_id) . "," . int($lvl->{id}) .
+				  "," . int($user_id) . ") ON CONFLICT " .
+				  "(request_id, level_id, user_id) " .
+				  "DO NOTHING RETURNING id");
+		return _level_error($request_id) if ($res < 0);
+		# asked before: the reminders cover it
+		_send_approval_email($request_id, $user_id) if ($res > 0);
 	}
+	return 1;
+}
 
-	return ('error', 'Failed to apply change');
+# request_level_approvers(request_id) -> list of user ids
+# The approvers of the level the request waits at (none when it waits at
+# no level or a query failed).
+sub request_level_approvers {
+	my ($request_id) = @_;
+	my ($lvl, $err) = _request_level($request_id);
+	return () unless ($lvl);
+	return @{$lvl->{approvers}};
 }
 
 # approval_levels_changed(policy_id) -> 0/-1
-# After a level of the policy was deleted: a pending request whose
-# level is gone moves on to the next level, whose approvers are asked.
-# Not when no level follows (never applies the change here); such a
-# request keeps waiting, a superuser can reject it.
+# After levels or approvers of the policy changed: each pending request
+# of the policy is moved to the level it waits at now and its approvers
+# are asked. Never applies a change here, also when every level has
+# approved one (a superuser applies or rejects it).
 sub approval_levels_changed {
 	my ($policy_id) = @_;
 	my @q;
 
 	return -1 unless (defined $policy_id && $policy_id =~ /^\d+\z/);
-	if (db_query("SELECT r.id FROM dns_change_requests r " .
-		     "WHERE r.policy_id = \$1 AND r.status = 'P' " .
-		     "AND NOT EXISTS (SELECT 1 FROM approval_levels l " .
-		     "WHERE l.policy_id = r.policy_id " .
-		     "AND l.level_order = r.current_level) " .
-		     "AND EXISTS (SELECT 1 FROM approval_levels l " .
-		     "WHERE l.policy_id = r.policy_id " .
-		     "AND l.level_order > r.current_level) " .
-		     "ORDER BY r.id", \@q, $policy_id) < 0) {
+	if (db_query("SELECT id FROM dns_change_requests " .
+		     "WHERE policy_id = \$1 AND status = 'P' ORDER BY id",
+		     \@q, $policy_id) < 0) {
 		write2log("approval: cannot read the requests of policy " .
 			  "$policy_id: " . db_lasterrormsg());
 		return -1;
@@ -779,9 +752,22 @@ sub approval_levels_changed {
 		# again or closed (_retry_or_close())
 		next if (request_apply_failed($id));
 		next unless (_lock_request($id));
-		# checked again under the lock, and never applied
 		$ret = -1 if (process_approval_level($id, 1) < 0);
 		_unlock_request($id);
+	}
+	return $ret;
+}
+
+# approval_sync_pending() -> 0/-1
+# approval_levels_changed() for every policy with pending requests.
+sub approval_sync_pending {
+	my @q;
+	return -1 if (db_query("SELECT DISTINCT policy_id FROM dns_change_requests " .
+			       "WHERE status = 'P' AND policy_id IS NOT NULL",
+			       \@q) < 0);
+	my $ret = 0;
+	foreach my $row (@q) {
+		$ret = -1 if (approval_levels_changed($row->[0]) < 0);
 	}
 	return $ret;
 }
@@ -792,6 +778,20 @@ sub _level_error {
 	write2log("approval: cannot read the approval levels of request " .
 		  "$request_id: " . db_lasterrormsg());
 	return -1;
+}
+
+# _advance_or_apply(request_id) -> (status, message)
+# After the level of the request approved it: on to the next level, or
+# apply the change.
+sub _advance_or_apply {
+	my ($request_id) = @_;
+	my $r = process_approval_level($request_id);
+
+	return ('error', 'Cannot read the approval levels, try again')
+	  if ($r < 0);
+	return ('ok', 'Approved and applied') if ($r == 2);
+	return ('error', 'Failed to apply change') if ($r == 3);
+	return ('ok', 'Advanced to next level');
 }
 
 # _retry_or_close(request_id, level_order, user_id, decision, reason)

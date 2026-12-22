@@ -3,16 +3,21 @@
 	- Approval workflow: a change was applied with no (or not all)
 	  approvals when its policy had levels but no level 1 (levels
 	  numbered from 2, or level 1 deleted), when reading the levels
-	  failed, or when an AND level lacked the entry of an approver.
-	  A request now starts at the first level of its policy; an AND
-	  level needs every approver of the level; a renumbered level
-	  keeps its waiting requests and a deleted one passes them on to
-	  the next level (a superuser can reject a request with no level
-	  left); a failed read cancels the request at submission and
-	  otherwise leaves it waiting (the same decision again goes on).
-	  Deleting a level no longer takes the level id into the SQL
-	  unchecked. Only a policy without levels applies the change at
-	  submission [svamberg]
+	  failed, when an AND level lacked the entry of an approver, or
+	  when levels were renumbered while requests waited. A request now
+	  waits at the first level of its policy, in the current order,
+	  that has not approved it: adding, deleting or renumbering levels
+	  and changing approvers moves waiting requests to that level and
+	  asks its approvers (never applying a change), an AND level needs
+	  every approver it has, a superuser approval completes a level,
+	  and a superuser can apply or reject a request that no level
+	  waits for. A failed read never applies a change: it cancels the
+	  request at submission, otherwise the request is caught up by
+	  the next decision or reminder run. Deleting a level or an
+	  approver no longer puts the id into the SQL unchecked.
+	  sql/approval_workflow.sql and sql/dbconvert_1.7to1.8 updated
+	  (dns_change_approvals: override column, one entry per request,
+	  level and user) [svamberg]
 
 	- Approval workflow: an approved request whose change could not be
 	  applied stayed pending for ever, as every approver had already

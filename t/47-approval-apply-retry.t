@@ -389,18 +389,22 @@ subtest 'no retry when the host cannot be checked' => sub {
     record_approval_decision_web($req, $approver, 'R', 'unchecked');
 };
 
-subtest 'no failed apply: missing level is not a failure' => sub {
+subtest 'no failed apply: levels deleted is not a failure' => sub {
     my $before = info_of();
     my $req = submit_modify($polid, 'level-gone');
-    # the level of the request disappears (deleted or renumbered)
-    db_exec("UPDATE dns_change_requests SET current_level=5 WHERE id=$req");
+    # the levels of the request disappear
+    db_exec("UPDATE approval_levels SET policy_id=$pol0 WHERE id=$levelid");
     is(request_apply_failed($req), 0, 'not marked as failed');
-    as_user($other, 1);
-    my ($st, $msg) = record_approval_decision_web($req, $other, 'A', 'x');
-    is($st, 'error', 'superuser cannot apply it');
+    as_user($approver);
+    my ($st, $msg) = record_approval_decision_web($req, $approver, 'A', 'x');
+    is($st, 'error', 'an approver of no level cannot apply it');
     like($msg, qr/Level not found/, '... level not found');
     is(status_of($req), 'P', 'request pending');
     is(info_of(), $before, 'change not applied');
+    as_user($other, 1);
+    ($st, $msg) = record_approval_decision_web($req, $other, 'R', 'x');
+    is($st, 'rejected', 'a superuser can close it');
+    db_exec("UPDATE approval_levels SET policy_id=$polid WHERE id=$levelid");
 };
 
 subtest 'no retry over a host changed without a new mdate' => sub {

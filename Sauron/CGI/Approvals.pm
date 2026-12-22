@@ -300,8 +300,7 @@ sub _format_level_display {
 # _is_user_approver_for_request(req_id) - Check if current logged-in user is an approver
 sub _is_user_approver_for_request {
   my ($req_id) = @_;
-  my (@req, @level, @approvers);
-  my ($current_user_id, $policy_id, $current_level, $level_id);
+  my $current_user_id;
   
   return 0 unless (defined $req_id && $req_id > 0);
   return 0 unless (defined $main::state{uid});
@@ -310,24 +309,8 @@ sub _is_user_approver_for_request {
   # Superusers can always approve requests
   return 1 if ($main::state{superuser} eq 'yes');
   
-  # Get request's policy and current level
-  db_query("SELECT policy_id, current_level FROM dns_change_requests WHERE id = \$1",
-           \@req, $req_id);
-  return 0 unless (@req > 0);
-  ($policy_id, $current_level) = @{$req[0]};
-  
-  # Get level_id for current approval level, or the next one when it
-  # was deleted (a decision moves the request there)
-  db_query("SELECT id FROM approval_levels WHERE policy_id = \$1 " .
-           "AND level_order >= \$2 ORDER BY level_order LIMIT 1",
-           \@level, $policy_id, $current_level);
-  return 0 unless (@level > 0);
-  $level_id = $level[0][0];
-  
-  # Check if current user is an approver for this level
-  db_query("SELECT user_id FROM approval_level_approvers WHERE level_id = \$1 AND user_id = \$2",
-           \@approvers, $level_id, $current_user_id);
-  return (@approvers > 0 ? 1 : 0);
+  # an approver of the level the request waits at
+  return (grep { $_ == $current_user_id } request_level_approvers($req_id)) ? 1 : 0;
 }
 
 sub _can_view_request {
@@ -1126,14 +1109,18 @@ sub add_level {
                     db_encode_str($rec->{comment}) . "," .
                     db_encode_str($user) . "," .
                     db_encode_str($user) . ") RETURNING id");
-  return ($res < 0 ? -1 : db_lastid());
+  return -1 if ($res < 0);
+  my $id = db_lastid();
+  # waiting requests of the policy may wait at the new level now
+  approval_levels_changed($policy_id);
+  return $id;
 }
 
 sub update_level {
   my ($rec) = @_;
   my $user = _audit_user();
   my @old;
-  db_query("SELECT policy_id, level_order FROM approval_levels WHERE id = " .
+  db_query("SELECT policy_id FROM approval_levels WHERE id = " .
            int($rec->{id}), \@old);
   my $res = db_exec("UPDATE approval_levels SET " .
                  "level_order=" . int($rec->{level_order}) . ", " .
@@ -1142,13 +1129,8 @@ sub update_level {
                  "comment=" . db_encode_str($rec->{comment}) . ", " .
                  "mdate=CURRENT_TIMESTAMP, muser=" . db_encode_str($user) .
                  " WHERE id=" . int($rec->{id}));
-  # pending requests of a renumbered level keep their level
-  if ($res >= 0 && @old > 0 && $old[0][1] != int($rec->{level_order})) {
-    db_exec("UPDATE dns_change_requests SET current_level = " .
-            int($rec->{level_order}) . " WHERE status = 'P' " .
-            "AND policy_id = " . int($old[0][0]) .
-            " AND current_level = " . int($old[0][1]));
-  }
+  # waiting requests follow the new order (or type) of the levels
+  approval_levels_changed($old[0][0]) if ($res >= 0 && @old > 0);
   return $res;
 }
 
@@ -1157,7 +1139,7 @@ sub delete_level {
   my @q;
   db_query("SELECT policy_id FROM approval_levels WHERE id = " . int($id), \@q);
   my $res = db_exec("DELETE FROM approval_levels WHERE id = " . int($id));
-  # pending requests of the deleted level move on to the next one
+  # waiting requests of the deleted level move on to the next one
   approval_levels_changed($q[0][0]) if ($res >= 0 && @q > 0);
   return $res;
 }
@@ -1177,15 +1159,17 @@ sub add_approver {
   my $user = _audit_user();
   my $res = db_exec("INSERT INTO approval_level_approvers (level_id, user_id, comment) " .
                     "VALUES (" .
-                    $rec->{level_id} . "," .
-                    $rec->{user_id} . "," .
+                    int($rec->{level_id}) . "," .
+                    int($rec->{user_id}) . "," .
                     db_encode_str($rec->{comment}) . ") RETURNING id");
 
   if ($res >= 0) {
     my $id = db_lastid();
     db_exec("UPDATE approval_level_approvers SET " .
             "mdate=CURRENT_TIMESTAMP, cuser=" . db_encode_str($user) . ", " .
-            "muser=" . db_encode_str($user) . " WHERE id=" . $id);
+            "muser=" . db_encode_str($user) . " WHERE id=" . int($id));
+    # the new approver is asked for the requests waiting at the level
+    _level_approvers_changed($rec->{level_id});
     return $id;
   }
   return -1;
@@ -1193,7 +1177,21 @@ sub add_approver {
 
 sub delete_approver {
   my ($id) = @_;
-  return db_exec("DELETE FROM approval_level_approvers WHERE id = " . $id);
+  my @q;
+  db_query("SELECT level_id FROM approval_level_approvers WHERE id = " .
+           int($id), \@q);
+  my $res = db_exec("DELETE FROM approval_level_approvers WHERE id = " . int($id));
+  # an AND level may approve a waiting request without this approver
+  _level_approvers_changed($q[0][0]) if ($res >= 0 && @q > 0);
+  return $res;
+}
+
+sub _level_approvers_changed {
+  my ($level_id) = @_;
+  my @q;
+  db_query("SELECT policy_id FROM approval_levels WHERE id = " .
+           int($level_id), \@q);
+  approval_levels_changed($q[0][0]) if (@q > 0);
 }
 
 # Helper function to deserialize change_data

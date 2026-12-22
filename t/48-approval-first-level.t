@@ -87,13 +87,14 @@ sub waiting   { field("SELECT count(*) FROM dns_change_approvals " .
                       "AND decision IS NULL") }
 
 # db_query() as seen by Sauron::Approval; a query matching $fail_query
-# fails
-my $fail_query;
+# fails, after $fail_skip matching ones have run
+my ($fail_query, $fail_skip);
 {
     no warnings qw(redefine prototype);
     my $real = \&Sauron::Approval::db_query;
     *Sauron::Approval::db_query = sub {
-        return -1 if (defined $fail_query && $_[0] =~ $fail_query);
+        return -1 if (defined $fail_query && $_[0] =~ $fail_query &&
+                      --$fail_skip < 0);
         return $real->(@_);
     };
 }
@@ -174,7 +175,7 @@ subtest 'a policy whose levels start at 2' => sub {
 subtest 'a failed query of the levels at submission' => sub {
     add_level($level1, 1);
     my $before = info_of();
-    $fail_query = qr/FROM approval_levels/;
+    ($fail_query, $fail_skip) = (qr/FROM approval_levels/, 0);
     my $req = submit_modify('db-error');
     $fail_query = undef;
     ok(!$req, 'submitting fails');
@@ -186,28 +187,51 @@ subtest 'a failed query of the levels at submission' => sub {
 
 subtest 'a failed query of the next level does not apply the change' => sub {
     add_level($level1, 1);
-    add_level($level2, 2);
+    add_level($level2, 2, $approver2);
     my $before = info_of();
     my $req = submit_modify('advance-error');
     as_user($approver);
-    $fail_query = qr/level_order > /;
+    # the levels are read before the decision is recorded (twice), then
+    # fail when the request should move on
+    ($fail_query, $fail_skip) = (qr/ORDER BY level_order, id/, 2);
     my ($st, $msg) = record_approval_decision_web($req, $approver, 'A', 'ok');
     $fail_query = undef;
     is($st, 'error', 'decision not completed');
     is(status_of($req), 'P', 'request pending');
-    is(level_of($req), 1, '... at level 1');
     is(info_of(), $before, 'change not applied');
+    is(field("SELECT count(*) FROM dns_change_approvals " .
+             "WHERE request_id=$req AND user_id=$approver2"), 0,
+       'level 2 not asked yet');
     ($st, $msg) = record_approval_decision_web($req, $approver, 'R', 'no');
-    is($st, 'error', 'another decision is refused');
+    is($st, 'error', 'a decision again is refused');
     like($msg, qr/already recorded/, '... already recorded');
-    is(level_of($req), 1, '... still at level 1');
-    ($st, $msg) = record_approval_decision_web($req, $approver, 'A', 'again');
-    is($st, 'ok', 'the same decision again moves it on') or diag($msg);
-    is(level_of($req), 2, '... to level 2');
-    is(info_of(), $before, 'change not applied yet');
-    ($st, $msg) = record_approval_decision_web($req, $approver, 'A', 'ok2');
+    is(status_of($req), 'P', '... not rejected');
+    is(level_of($req), 2, '... but the request moved on');
+    is(field("SELECT count(*) FROM dns_change_approvals WHERE request_id=$req " .
+             "AND user_id=$approver2 AND decision IS NULL"), 1,
+       '... and level 2 is asked');
+    as_user($approver2);
+    ($st, $msg) = record_approval_decision_web($req, $approver2, 'A', 'ok2');
     is($st, 'ok', 'level 2 approved') or diag($msg);
     is(info_of(), 'advance-error', 'change applied');
+    del_level($level1);
+    del_level($level2);
+};
+
+subtest 'the reminders ask the approvers a failure left out' => sub {
+    add_level($level1, 1);
+    add_level($level2, 2, $approver2);
+    my $req = submit_modify('reminded');
+    as_user($approver);
+    ($fail_query, $fail_skip) = (qr/ORDER BY level_order, id/, 2);
+    record_approval_decision_web($req, $approver, 'A', 'ok');
+    $fail_query = undef;
+    send_reminder_emails(24);
+    is(level_of($req), 2, 'request moved on');
+    is(field("SELECT count(*) FROM dns_change_approvals WHERE request_id=$req " .
+             "AND user_id=$approver2 AND decision IS NULL"), 1,
+       'level 2 is asked');
+    db_exec("UPDATE dns_change_requests SET status='R' WHERE id=$req");
     del_level($level1);
     del_level($level2);
 };
@@ -247,8 +271,6 @@ subtest 'deleting the level of a waiting request' => sub {
     my ($st) = record_approval_decision_web($req, $approver, 'A', 'x');
     is($st, 'error', 'nobody can approve it');
     as_user($other, 1);
-    ($st) = record_approval_decision_web($req, $other, 'A', 'x');
-    is($st, 'error', '... not even a superuser');
     ($st) = record_approval_decision_web($req, $other, 'R', 'no levels');
     is($st, 'rejected', 'a superuser can reject it');
     is(info_of(), $before, 'change not applied');
@@ -268,26 +290,87 @@ subtest 'a decision on a request whose level was deleted' => sub {
     del_level($level2);
 };
 
-subtest 'a renumbered level keeps its waiting requests' => sub {
+subtest 'a request follows the order of the levels' => sub {
     add_level($level1, 1);
     add_level($level2, 2, $approver2);
     my $before = info_of();
     my $req = submit_modify('swapped');
+    is(level_of($req), 1, 'request at level 1');
     as_admin();
     # swap the levels, through a free number
     renumber($level1, 3);
     renumber($level2, 1);
     renumber($level1, 2);
-    is(level_of($req), 2, 'request follows level 1 (now 2)');
-    is(field("SELECT count(*) FROM dns_change_approvals " .
-             "WHERE request_id=$req AND user_id=$approver"), 1,
-       'its approver is not asked twice');
+    is(level_of($req), 1, 'request waits at the level now first');
+    is(field("SELECT count(*) FROM dns_change_approvals WHERE request_id=$req " .
+             "AND user_id=$approver2 AND decision IS NULL"), 1,
+       'its approver is asked');
     as_user($approver);
     my ($st, $msg) = record_approval_decision_web($req, $approver, 'A', 'ok');
-    is($st, 'ok', 'approved') or diag($msg);
-    is(info_of(), 'swapped', 'change applied (no level above 2)');
+    is($st, 'error', 'the approver of the later level cannot decide yet');
+    as_user($approver2);
+    ($st, $msg) = record_approval_decision_web($req, $approver2, 'A', 'ok');
+    is($st, 'ok', 'first level approved') or diag($msg);
+    is(level_of($req), 2, '... the request moves on');
+    is(info_of(), $before, 'change not applied yet');
+    as_user($approver);
+    ($st, $msg) = record_approval_decision_web($req, $approver, 'A', 'ok');
+    is($st, 'ok', 'second level approved') or diag($msg);
+    is(info_of(), 'swapped', 'change applied');
     del_level($level1);
     del_level($level2);
+};
+
+subtest 'a level renumbered past a waiting request is not skipped' => sub {
+    add_level($level1, 1);
+    add_level($level2, 2, $approver2);
+    my $before = info_of();
+    my $req = submit_modify('past');
+    as_admin();
+    renumber($level1, 3);
+    is(level_of($req), 2, 'request waits at level 2 (first now)');
+    as_user($approver2);
+    my ($st, $msg) = record_approval_decision_web($req, $approver2, 'A', 'ok');
+    is($st, 'ok', 'level 2 approved') or diag($msg);
+    is(level_of($req), 3, 'request moves on to the renumbered level');
+    is(info_of(), $before, 'change not applied');
+    as_user($approver);
+    ($st, $msg) = record_approval_decision_web($req, $approver, 'A', 'ok');
+    is(info_of(), 'past', 'change applied after both levels');
+    del_level($level1);
+    del_level($level2);
+};
+
+subtest 'an approver added to a waiting level is asked' => sub {
+    add_level($level1, 1);
+    my $before = info_of();
+    my $req = submit_modify('added');
+    as_admin();
+    ok(Sauron::CGI::Approvals::add_approver({ level_id => $level1,
+                                              user_id => $approver2,
+                                              comment => '' }) > 0,
+       'approver added');
+    is(field("SELECT count(*) FROM dns_change_approvals WHERE request_id=$req " .
+             "AND user_id=$approver2 AND decision IS NULL"), 1,
+       'the new approver is asked');
+    as_user($approver);
+    my ($st) = record_approval_decision_web($req, $approver, 'A', 'ok');
+    is($st, 'pending', 'one of two approvals of the AND level');
+    as_user($approver2);
+    ($st) = record_approval_decision_web($req, $approver2, 'A', 'ok');
+    is($st, 'ok', 'both approved');
+    is(info_of(), 'added', 'change applied');
+    del_level($level1);
+};
+
+subtest 'a superuser approval completes a level' => sub {
+    add_level($level1, 1, $approver, $approver2);
+    my $req = submit_modify('override');
+    as_user($other, 1);
+    my ($st, $msg) = record_approval_decision_web($req, $other, 'A', 'urgent');
+    is($st, 'ok', 'superuser approves') or diag($msg);
+    is(info_of(), 'override', 'change applied');
+    del_level($level1);
 };
 
 subtest 'a level renumbered below a waiting request' => sub {

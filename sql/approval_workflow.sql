@@ -110,7 +110,10 @@ CREATE TABLE dns_change_approvals (
        reason        TEXT,
        decided_at    TIMESTAMP,
        email_sent    TIMESTAMP,
+       override      BOOL NOT NULL DEFAULT false, /* superuser approval: completes the level */
 
+       CONSTRAINT dns_change_approvals_unique
+           UNIQUE (request_id, level_id, user_id),
        CONSTRAINT dns_change_approvals_request_fk
            FOREIGN KEY (request_id) REFERENCES dns_change_requests(id) ON DELETE CASCADE,
        CONSTRAINT dns_change_approvals_level_fk

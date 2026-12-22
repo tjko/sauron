@@ -1,4 +1,9 @@
 #!/usr/bin/perl
+# t/06-approval-level-advance.t - the outcome of an approved level
+#
+# _advance_or_apply() hands the request to process_approval_level(),
+# which moves it to the level it waits at now or applies the change,
+# and reports the outcome.
 
 use strict;
 use warnings;
@@ -7,65 +12,50 @@ use Test::More;
 use lib '.';
 use Sauron::Approval;
 
-my @db_exec_calls;
 my @process_calls;
-my @apply_calls;
+my $process_result;
 
 no warnings qw(redefine prototype);
-*Sauron::Approval::db_query = sub {
-	my ($sql, $aref, @params) = @_;
-	@$aref = ();
-
-	if ($sql =~ /SELECT l\.level_order FROM approval_levels l, dns_change_requests r/ &&
-	    $sql =~ /l\.level_order > \$2/ &&
-	    $sql =~ /ORDER BY l\.level_order LIMIT 1/) {
-		my ($request_id, $current_level) = @params;
-		if ($request_id == 13 && $current_level == 2) {
-			@$aref = ([10]);
-		} elsif ($request_id == 99 && $current_level == 20) {
-			@$aref = ();
-		}
-		return scalar @$aref;
-	}
-
-	return 0;
-};
-
-*Sauron::Approval::db_exec = sub {
-	my ($sql) = @_;
-	push @db_exec_calls, $sql;
-	return 1;
-};
-
 *Sauron::Approval::process_approval_level = sub {
-	my ($request_id) = @_;
-	push @process_calls, $request_id;
-	return 1;
+	my ($request_id, $no_apply) = @_;
+	push @process_calls, [$request_id, $no_apply];
+	return $process_result;
 };
+*Sauron::Approval::write2log = sub { };
 
-*Sauron::Approval::apply_change = sub {
-	my ($request_id) = @_;
-	push @apply_calls, $request_id;
-	return 1;
-};
+my %cases = (
+	1  => ['ok', 'Advanced to next level'],
+	2  => ['ok', 'Approved and applied'],
+	3  => ['error', 'Failed to apply change'],
+	-1 => ['error', 'Cannot read the approval levels, try again'],
+);
 
-# Non-contiguous policy levels (1,2,10,20): advance from 2 to 10.
-my ($status1, $msg1) = Sauron::Approval::_advance_or_apply(13, 2);
-is($status1, 'ok', 'advance returns ok for next non-contiguous level');
-is($msg1, 'Advanced to next level', 'advance returns expected message');
-is(scalar @process_calls, 1, 'process_approval_level called once for advance');
-is($process_calls[0], 13, 'process_approval_level called with request id');
-is(scalar @apply_calls, 0, 'apply_change not called when higher level exists');
-like($db_exec_calls[0], qr/SET current_level = 10 WHERE id = 13/, 'current_level updated to nearest higher level');
+foreach my $r (sort { $a <=> $b } keys %cases) {
+	@process_calls = ();
+	$process_result = $r;
+	my ($status, $msg) = Sauron::Approval::_advance_or_apply(13);
+	is($status, $cases{$r}[0], "result $r: status");
+	is($msg, $cases{$r}[1], "result $r: message");
+	is(scalar @process_calls, 1, "result $r: one process_approval_level() call");
+	is($process_calls[0][0], 13, "result $r: with the request id");
+	ok(!$process_calls[0][1], "result $r: allowed to apply");
+}
 
-# No higher level: apply request.
-my ($status2, $msg2) = Sauron::Approval::_advance_or_apply(99, 20);
-is($status2, 'ok', 'apply returns ok when no next level exists');
-is($msg2, 'Approved and applied', 'apply returns expected message');
-is(scalar @apply_calls, 1, 'apply_change called once when no higher level');
-is($apply_calls[0], 99, 'apply_change called with request id');
-
-# Ensure no extra current_level update occurred in apply path.
-is(scalar @db_exec_calls, 1, 'only one current_level update executed');
+# _level_approved(): OR, AND, override, rejection
+my $or  = { type => 'O', approvers => [1, 2] };
+my $and = { type => 'A', approvers => [1, 2] };
+ok(!Sauron::Approval::_level_approved($or, {}), 'OR: no decision');
+ok(Sauron::Approval::_level_approved($or, { 1 => 'A' }), 'OR: one approval');
+ok(!Sauron::Approval::_level_approved($or, { 9 => 'A' }),
+   'OR: approval of a user who is no approver (any more)');
+ok(!Sauron::Approval::_level_approved($and, { 1 => 'A' }), 'AND: one of two');
+ok(Sauron::Approval::_level_approved($and, { 1 => 'A', 2 => 'A' }),
+   'AND: all approvers');
+ok(Sauron::Approval::_level_approved($and, { 9 => 'A' }, 1),
+   'AND: superuser override');
+ok(!Sauron::Approval::_level_approved($and, { 1 => 'A', 2 => 'R' }),
+   'AND: a rejection');
+ok(!Sauron::Approval::_level_approved({ type => 'A', approvers => [] }, {}),
+   'a level without approvers');
 
 done_testing();
