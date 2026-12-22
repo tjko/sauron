@@ -475,6 +475,14 @@ subtest 'a level change that completes a level asks who decides' => sub {
     }
     is(info_of(), $before, 'not applied by the level change');
     is_deeply(\@mailed, [$approver], 'the remaining approver is asked');
+    @mailed = ();
+    {
+        no warnings 'redefine';
+        local *Sauron::Approval::_send_approval_email =
+            sub { push(@mailed, $_[1]); return 1; };
+        send_reminder_emails(24);
+    }
+    is_deeply(\@mailed, [], '... once') or diag("@mailed");
     as_user($approver);
     my ($st, $msg) = record_approval_decision_web($req, $approver, 'A', 'apply');
     is($st, 'ok', 'the approver applies it') or diag($msg);
@@ -519,6 +527,14 @@ subtest 'the migration marks only levels that were passed' => sub {
     is(field("SELECT count(*) FROM dns_change_passed_levels " .
              "WHERE request_id=$req AND level_id=$level2"), 1,
        'a level a superuser approved is passed');
+    db_exec("UPDATE users SET superuser=true WHERE id=$approver");
+    db_exec("DELETE FROM dns_change_passed_levels WHERE request_id=$req");
+    ok(db_exec($sql) >= 0, 'migration runs');
+    is(field("SELECT count(*) FROM dns_change_passed_levels " .
+             "WHERE request_id=$req AND level_id=$level1"), 1,
+       'a level a superuser approver approved is passed');
+    db_exec("UPDATE users SET superuser=false WHERE id=$approver");
+    db_exec("DELETE FROM dns_change_passed_levels WHERE request_id=$req");
     db_exec("UPDATE dns_change_approvals SET decision='A' " .
             "WHERE request_id=$req AND user_id=$approver2");
     ok(db_exec($sql) >= 0, 'migration runs again');
@@ -527,6 +543,28 @@ subtest 'the migration marks only levels that were passed' => sub {
     db_exec("UPDATE dns_change_requests SET status='R' WHERE id=$req");
     del_level($level1);
     del_level($level2);
+};
+
+subtest 'a superuser approval completes a level after a failure' => sub {
+    add_level($level1, 1, $approver, $approver2);
+    my $req = submit_modify('override-retry');
+    as_user($other, 1);
+    ($fail_query, $fail_skip) = (qr/INSERT INTO dns_change_passed_levels/, 0);
+    my $real = \&Sauron::Approval::db_exec;
+    {
+        no warnings qw(redefine prototype);
+        local *Sauron::Approval::db_exec = sub {
+            return -1 if ($_[0] =~ $fail_query);
+            return $real->(@_);
+        };
+        my ($st) = record_approval_decision_web($req, $other, 'A', 'urgent');
+        is($st, 'error', 'recording the override fails');
+    }
+    $fail_query = undef;
+    my ($st, $msg) = record_approval_decision_web($req, $other, 'A', 'urgent');
+    is($st, 'ok', 'the superuser approves again') or diag($msg);
+    is(info_of(), 'override-retry', 'change applied');
+    del_level($level1);
 };
 
 subtest 'a superuser approval completes a level' => sub {

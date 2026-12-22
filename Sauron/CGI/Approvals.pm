@@ -986,7 +986,7 @@ sub update_policy {
                  "match_mode=" . db_encode_str($rec->{match_mode}) . ", " .
                  "comment=" . db_encode_str($rec->{comment}) . ", " .
                  "mdate=CURRENT_TIMESTAMP, muser=" . db_encode_str($user) .
-                 " WHERE id=" . $rec->{id});
+                 " WHERE id=" . int($rec->{id}));
 }
 
 sub delete_policy {
@@ -1026,7 +1026,7 @@ sub delete_policy {
     return -12 if ($policy_delete_request_count > 0);
   }
 
-  return db_exec("DELETE FROM approval_policies WHERE id = " . $policy_id);
+  return db_exec("DELETE FROM approval_policies WHERE id = " . int($policy_id));
 }
 
 sub get_rule {
@@ -1069,12 +1069,12 @@ sub update_rule {
                  "domain_regexp=" . db_encode_str($rec->{domain_regexp}) . ", " .
                  "comment=" . db_encode_str($rec->{comment}) . ", " .
                  "mdate=CURRENT_TIMESTAMP, muser=" . db_encode_str($user) .
-                 " WHERE id=" . $rec->{id});
+                 " WHERE id=" . int($rec->{id}));
 }
 
 sub delete_rule {
   my ($id) = @_;
-  return db_exec("DELETE FROM approval_rules WHERE id = " . $id);
+  return db_exec("DELETE FROM approval_rules WHERE id = " . int($id));
 }
 
 sub get_level {

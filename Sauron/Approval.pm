@@ -347,6 +347,11 @@ sub _record_approval_decision_web {
 		return ('error', 'Decision already recorded')
 		  unless ($tok[0][1] eq $decision);
 		$already = 1;
+		# recording that a superuser approval completed the level
+		# may have failed
+		return ('error', 'Cannot save the approval, try again')
+		  if ($is_superuser && $decision eq 'A' &&
+		      _level_passed($request_id, $level_id) < 0);
 	} else {
 		my $res = db_exec("UPDATE dns_change_approvals SET " .
 			       "decision = " . db_encode_str($decision) . ", " .
@@ -576,11 +581,14 @@ sub send_reminder_emails {
 	approval_sync_pending();
 
 	# entries of the level the request waits at (current_level), not
-	# of a later one (e.g. after its levels were renumbered)
+	# of a later one (e.g. after its levels were renumbered), of users
+	# who are its approvers still
 	db_query("SELECT DISTINCT t.request_id, t.user_id " .
-		 "FROM dns_change_approvals t, dns_change_requests r, approval_levels l " .
+		 "FROM dns_change_approvals t, dns_change_requests r, approval_levels l, " .
+		 "approval_level_approvers p " .
 		 "WHERE t.request_id = r.id AND r.status = 'P' AND t.decision IS NULL AND " .
 		 "l.id = t.level_id AND l.level_order = r.current_level AND " .
+		 "p.level_id = t.level_id AND p.user_id = t.user_id AND " .
 		 "(t.email_sent IS NULL OR t.email_sent < (CURRENT_TIMESTAMP - (\$1 || ' hours')::interval))",
 		 \@q, $hours);
 
@@ -611,10 +619,12 @@ sub get_user_pending_approvals {
 	my ($user_id) = @_;
 	my @q;
 	db_query("SELECT t.request_id, r.zone_id, r.operation, r.cdate " .
-		 "FROM dns_change_approvals t, dns_change_requests r, approval_levels l " .
+		 "FROM dns_change_approvals t, dns_change_requests r, approval_levels l, " .
+		 "approval_level_approvers p " .
 		 "WHERE t.user_id = \$1 AND t.decision IS NULL AND t.request_id = r.id " .
 		 "AND r.status = 'P' AND l.id = t.level_id " .
 		 "AND l.level_order = r.current_level " .
+		 "AND p.level_id = t.level_id AND p.user_id = t.user_id " .
 		 "ORDER BY r.cdate", \@q, $user_id);
 	return @q;
 }
@@ -703,9 +713,10 @@ sub _level_approved {
 # and an e-mail for each approver not asked yet), or applies the change
 # when every level approved it. Returns -1 when the levels or approvers
 # cannot be read or the entries made (nothing applied), 0 when the
-# request is not pending (or, with no_apply, every level approved it:
-# it is not applied then), 1 when it waits at a level, 2 when the change
-# was applied and 3 when applying it failed.
+# request is not pending (or, with no_apply, every level had approved it
+# before: it is not applied then), 1 when it waits at a level, 2 when
+# the change was applied, 3 when applying it failed and 4 (no_apply)
+# when the last level passed now (not applied).
 sub process_approval_level {
 	my ($request_id, $no_apply, $mail) = @_;
 	my (@rq, @to);
@@ -726,7 +737,7 @@ sub process_approval_level {
 	}
 
 	unless ($lvl) {
-		return 0 if ($no_apply);
+		return (@$done ? 4 : 0) if ($no_apply);
 		return (apply_change($request_id) ? 2 : 3);
 	}
 
@@ -825,14 +836,14 @@ sub approval_levels_changed {
 	my $ret = 0;
 	foreach my $row (@q) {
 		my $id = $row->[0];
+		next unless (_lock_request($id));
 		# an approved request whose apply failed is only applied
 		# again or closed (_retry_or_close())
-		next if (request_apply_failed($id));
-		next unless (_lock_request($id));
-		my $r = process_approval_level($id, 1);
-		$ret = -1 if ($r < 0);
-		# every level approved it (now): those who decide apply it
-		_notify_deciders($id) if ($r == 0);
+		my $failed = request_apply_failed($id);
+		my $r = ($failed ? 0 : process_approval_level($id, 1));
+		$ret = -1 if ($r < 0 || $failed < 0);
+		# every level approved it now: those who decide apply it
+		_notify_deciders($id) if ($r == 4);
 		_unlock_request($id);
 	}
 	return $ret;
