@@ -264,6 +264,41 @@ sub _is_policy_admin {
   return 0;
 }
 
+# _may_admin_policy($sql, $id) -> 1 when the current user may change the
+# policy that $sql (selecting its policy id by $id) finds: approval
+# admins (ALEVEL_APPROVAL_ADMIN) and superusers any policy, zone admins
+# only a policy of the selected zone. 0 otherwise, also when the query
+# fails or finds nothing (a crafted id of another zone's level, rule or
+# approver).
+sub _may_admin_policy {
+  my ($sql, $id) = @_;
+  my @q;
+
+  return 0 unless (defined $id && $id =~ /^\d+$/ && $id > 0);
+  if (db_query($sql, \@q, int($id)) < 0) {
+    write2log("approval policy admin check failed: " . db_lasterrormsg());
+    return 0;
+  }
+  return 0 unless (@q > 0 && defined $q[0][0]);
+  return 1 if (check_perms('level', $main::ALEVEL_APPROVAL_ADMIN, 1) == 0);
+  return 0 unless (defined $main::state{zoneid} &&
+                   $q[0][0] == $main::state{zoneid});
+  return (check_perms('zone', 'A', 1) == 0 ? 1 : 0);
+}
+
+my $POLICY_OF_POLICY =
+  "SELECT zone_id FROM approval_policies WHERE id = \$1";
+my $POLICY_OF_RULE =
+  "SELECT p.zone_id FROM approval_rules r JOIN approval_policies p " .
+  "ON p.id = r.policy_id WHERE r.id = \$1";
+my $POLICY_OF_LEVEL =
+  "SELECT p.zone_id FROM approval_levels l JOIN approval_policies p " .
+  "ON p.id = l.policy_id WHERE l.id = \$1";
+my $POLICY_OF_APPROVER =
+  "SELECT p.zone_id FROM approval_level_approvers a " .
+  "JOIN approval_levels l ON l.id = a.level_id " .
+  "JOIN approval_policies p ON p.id = l.policy_id WHERE a.id = \$1";
+
 sub _get_level_name {
   my ($policy_id, $level_order, $cache_ref) = @_;
   my @lvl;
@@ -976,6 +1011,7 @@ sub add_policy {
 
 sub update_policy {
   my ($rec) = @_;
+  return -1 unless (_may_admin_policy($POLICY_OF_POLICY, $rec->{id}));
   my $user = _audit_user();
   return db_exec("UPDATE approval_policies SET " .
                  "name=" . db_encode_str($rec->{name}) . ", " .
@@ -991,6 +1027,7 @@ sub update_policy {
 
 sub delete_policy {
   my ($id) = @_;
+  return -1 unless (_may_admin_policy($POLICY_OF_POLICY, $id));
   my $policy_id = int($id);
   my (@q, $res);
 
@@ -1047,6 +1084,7 @@ sub add_rule {
   $policy_id = int(scalar param('policy_id')) unless ($policy_id > 0);
   $policy_id = int(scalar param('add_rule_policy_id')) unless ($policy_id > 0);
   return -1 unless ($policy_id > 0);
+  return -1 unless (_may_admin_policy($POLICY_OF_POLICY, $policy_id));
 
   my $res = db_exec("INSERT INTO approval_rules " .
                     "(policy_id, record_types, domain_regexp, comment, cuser, muser) " .
@@ -1062,6 +1100,7 @@ sub add_rule {
 
 sub update_rule {
   my ($rec) = @_;
+  return -1 unless (_may_admin_policy($POLICY_OF_RULE, $rec->{id}));
   my $user = _audit_user();
 
   return db_exec("UPDATE approval_rules SET " .
@@ -1074,6 +1113,7 @@ sub update_rule {
 
 sub delete_rule {
   my ($id) = @_;
+  return -1 unless (_may_admin_policy($POLICY_OF_RULE, $id));
   return db_exec("DELETE FROM approval_rules WHERE id = " . int($id));
 }
 
@@ -1097,6 +1137,7 @@ sub add_level {
   $policy_id = int(scalar param('policy_id')) unless ($policy_id > 0);
   $policy_id = int(scalar param('add_level_policy_id')) unless ($policy_id > 0);
   return -1 unless ($policy_id > 0);
+  return -1 unless (_may_admin_policy($POLICY_OF_POLICY, $policy_id));
 
   $level_order = 1 unless ($level_order > 0);
 
@@ -1119,6 +1160,7 @@ sub add_level {
 
 sub update_level {
   my ($rec) = @_;
+  return -1 unless (_may_admin_policy($POLICY_OF_LEVEL, $rec->{id}));
   my $user = _audit_user();
   my @old;
   db_query("SELECT policy_id FROM approval_levels WHERE id = " .
@@ -1137,6 +1179,7 @@ sub update_level {
 
 sub delete_level {
   my ($id) = @_;
+  return -1 unless (_may_admin_policy($POLICY_OF_LEVEL, $id));
   my @q;
   db_query("SELECT policy_id FROM approval_levels WHERE id = " . int($id), \@q);
   my $res = db_exec("DELETE FROM approval_levels WHERE id = " . int($id));
@@ -1157,6 +1200,7 @@ sub get_approver {
 
 sub add_approver {
   my ($rec) = @_;
+  return -1 unless (_may_admin_policy($POLICY_OF_LEVEL, $rec->{level_id}));
   my $user = _audit_user();
   my $res = db_exec("INSERT INTO approval_level_approvers (level_id, user_id, comment) " .
                     "VALUES (" .
@@ -1178,6 +1222,7 @@ sub add_approver {
 
 sub delete_approver {
   my ($id) = @_;
+  return -1 unless (_may_admin_policy($POLICY_OF_APPROVER, $id));
   my @q;
   db_query("SELECT level_id FROM approval_level_approvers WHERE id = " .
            int($id), \@q);

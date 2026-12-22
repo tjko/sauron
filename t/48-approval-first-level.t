@@ -62,8 +62,8 @@ sub cleanup {
     db_exec("DELETE FROM dns_change_approvals WHERE request_id IN ($rq)");
     db_exec("DELETE FROM dns_change_requests WHERE zone_id=$zoneid");
     db_exec("DELETE FROM approval_level_approvers " .
-            "WHERE level_id IN ($level1,$level2)");
-    db_exec("DELETE FROM approval_levels WHERE id IN ($level1,$level2)");
+            "WHERE level_id IN ($level1,$level2,980012)");
+    db_exec("DELETE FROM approval_levels WHERE id IN ($level1,$level2,980012)");
     db_exec("DELETE FROM approval_policies WHERE id=$polid");
     db_exec("DELETE FROM a_entries WHERE host IN " .
             "(SELECT id FROM hosts WHERE zone=$zoneid)");
@@ -633,6 +633,78 @@ subtest 'a level renumbered below a waiting request' => sub {
     is(info_of(), 'moved-down', 'change applied');
     del_level($level1);
     del_level($level2);
+};
+
+subtest 'an earlier approver does not move a failed apply on' => sub {
+    my $level3 = 980012;
+    add_level($level1, 1, $approver);
+    add_level($level2, 2, $approver2);
+    my $req = submit_modify('retry-moved');
+    as_user($approver);
+    my ($st, $msg) = record_approval_decision_web($req, $approver, 'A', 'ok');
+    is($st, 'ok', 'level 1 approves') or diag($msg);
+    {
+        no warnings 'redefine';
+        local *Sauron::Approval::update_host = sub { return -99; };
+        as_user($approver2);
+        record_approval_decision_web($req, $approver2, 'A', 'ok');
+    }
+    ok(request_apply_failed($req), 'apply failed');
+    is(level_of($req), 2, 'at level 2');
+    # a level added after the failure (not through the web UI)
+    add_level($level3, 3, $other2);
+    as_user($approver);
+    ($st, $msg) = record_approval_decision_web($req, $approver, 'A', 'again');
+    is($st, 'error', 'level 1 approver may not retry');
+    is(level_of($req), 2, 'request not moved to the new level');
+    is(field("SELECT count(*) FROM dns_change_approvals " .
+             "WHERE request_id=$req AND user_id=$other2"), 0,
+       'the new level is not asked');
+    ok(user_may_decide($req, $approver2, 0), 'level 2 approver may retry');
+    ok(!user_may_decide($req, $other2, 0), 'level 3 approver may not');
+    del_level($level3);
+    del_level($level2);
+    del_level($level1);
+};
+
+subtest 'a zone admin changes only the policies of the selected zone' => sub {
+    my $level3 = 980012;
+    add_level($level1, 1, $approver);
+    local $main::ALEVEL_APPROVAL_ADMIN = 5;
+    local %main::perms = (alevel => 0, zone => { $zoneid => 'RWA' },
+                          server => {});
+    %state = (uid => $other, user => 'zone-admin', superuser => 'no',
+              zoneid => $zoneid + 1, serverid => $srvid);
+    my %rec = (id => $level1, level_order => 5, level_type => 'A',
+               name => 'cross-zone', comment => '');
+    is(Sauron::CGI::Approvals::update_level(\%rec), -1,
+       'level of another zone not changed');
+    is(Sauron::CGI::Approvals::delete_level($level1), -1,
+       'level of another zone not deleted');
+    is(Sauron::CGI::Approvals::add_approver({ level_id => $level1,
+                                              user_id => $approver2 }), -1,
+       'no approver added to a level of another zone');
+    is(Sauron::CGI::Approvals::add_level({ policy_id => $polid,
+                                           level_order => 3,
+                                           level_type => 'A',
+                                           name => 'x' }), -1,
+       'no level added to a policy of another zone');
+    is(field("SELECT level_order FROM approval_levels WHERE id=$level1"),
+       1, 'level unchanged');
+    $state{zoneid} = $zoneid;
+    $rec{level_order} = 4;
+    ok(Sauron::CGI::Approvals::update_level(\%rec) >= 0,
+       'level of the selected zone changed');
+    is(field("SELECT level_order FROM approval_levels WHERE id=$level1"),
+       4, 'new order');
+    $main::perms{zone} = {};
+    is(Sauron::CGI::Approvals::delete_level($level1), -1,
+       'no zone admin rights: not deleted');
+    $main::perms{alevel} = 5;
+    $state{zoneid} = $zoneid + 1;
+    ok(Sauron::CGI::Approvals::delete_level($level1) >= 0,
+       'approval admin deletes a level of any zone');
+    del_level($level1);
 };
 
 subtest 'a policy without levels applies the change at once' => sub {

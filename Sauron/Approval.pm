@@ -297,8 +297,12 @@ sub _record_approval_decision_web {
 			       $user_id) < 0);
 		if (@mine > 0) {
 			# moving the request on may have failed: the next
-			# level is asked now (never applies)
-			process_approval_level($request_id, 1);
+			# level is asked now (never applies). Not when the
+			# apply failed: its retry stays with the approvers
+			# who approved it (approval_levels_changed() skips
+			# it too)
+			process_approval_level($request_id, 1)
+			  unless ($mode eq 'retry');
 			return ('error', 'Decision already recorded');
 		}
 		return ('error', ($mode eq 'final' ? 'Level not found' :
