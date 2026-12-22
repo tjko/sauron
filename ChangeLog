@@ -1,5 +1,12 @@
 0.9.0 (beta)
 
+	- Approval workflow: a change that needs approval was made without
+	  it when the approval policies or rules of the zone could not be
+	  read (a database error counted as "no policy applies"), or when
+	  a rule had an invalid regexp. The change is now refused with a
+	  message when the check fails, and a rule with an invalid regexp
+	  matches (the change needs approval) [svamberg]
+
 	- Approval workflow: an approved request whose change could not be
 	  applied stayed pending for ever, as every approver had already
 	  decided. Its page now says that applying failed; Approve tries to

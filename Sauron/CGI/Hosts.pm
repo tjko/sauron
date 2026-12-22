@@ -201,6 +201,10 @@ sub _submit_pending_approval_request {
   }
 
   $policy_id = check_approval_needed($state->{zoneid}, $operation, $host_type, $domain);
+  if (defined $policy_id && $policy_id < 0) {
+    alert1("Cannot check whether the change needs approval. Try again later.");
+    return 1;
+  }
   unless ($policy_id) {
     alert1("Approval is no longer required for this change. Submit the change again.");
     return 1;
@@ -249,6 +253,11 @@ sub _maybe_submit_approval {
   write2log("DEBUG: check_approval_needed returned " . (defined $policy_id ? "policy_id=$policy_id" : "undef"));
   
   return 0 unless ($policy_id);
+  if ($policy_id < 0) {
+    # the change is not made
+    alert1("Cannot check whether the change needs approval. Try again later.");
+    return 1;
+  }
 
   %pending = (
     zoneid => int($state->{zoneid} || 0),
@@ -976,6 +985,10 @@ sub restricted_add_host($) {
   # This applies to all record types added via add_magic
   if (defined($rec->{zone}) && $rec->{zone} > 0) {
     my $policy_id = check_approval_needed($rec->{zone}, 'A', $rec->{type}, $rec->{domain});
+    if (defined $policy_id && $policy_id < 0) {
+      alert1("Cannot check whether the record needs approval. Try again later.");
+      return -112;
+    }
     if ($policy_id) {
       # Approval is needed but add_magic doesn't support deferred adds
       # Return error to indicate approval is required
