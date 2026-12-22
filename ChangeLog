@@ -5,10 +5,15 @@
 	  read (a database error counted as "no policy applies"), or when
 	  a rule had an invalid regexp. The change is now refused with a
 	  message when the check fails, and a rule with an invalid regexp
-	  matches (the change needs approval). Renaming a host no longer
-	  avoids the approval its old name needs, and domain names match
-	  the rules case-insensitively (WWW.lab matched no '^www\.' rule)
-	  [svamberg]
+	  matches (the change needs approval). Renaming a record in the
+	  edit form (or Enable of a reservation) no longer avoids the
+	  approval its old name or type needs: it counts as a modify and
+	  delete of the old record and an add of the new one, the
+	  approvers of the old record decide and see "old --> new" (page
+	  and e-mail); a rename between two policies is refused (delete
+	  and add instead). Domain names match the rules case-insensitively
+	  (WWW.lab matched no '^www\.' rule). Move and Disable of a host
+	  are not checked yet [svamberg]
 
 	- Approval workflow: an approved request whose change could not be
 	  applied stayed pending for ever, as every approver had already

@@ -1190,6 +1190,21 @@ sub _deserialize {
 }
 
 # Show approval request details
+# _request_domain_html(rec, operation, original_data) -> html
+# The domain of a request; a renamed record (modify) as "old --> new".
+sub _request_domain_html {
+	my ($rec, $operation, $original_data) = @_;
+	my $html = encode_entities($rec->{domain} || '?');
+
+	if ($operation eq 'M' && defined $original_data && $original_data ne '') {
+		my $orig = _deserialize($original_data);
+		$html = encode_entities($orig->{domain}) . ' --&gt; ' . $html
+		  if (ref($orig) eq 'HASH' && defined $orig->{domain} &&
+		      $orig->{domain} ne ($rec->{domain} // ''));
+	}
+	return $html;
+}
+
 sub _show_request {
 	my ($req_id, $zoneid, $selfurl) = @_;
 	my (@req, @usr, @lvl, @tokens);
@@ -1253,7 +1268,7 @@ sub _show_request {
 	print '<table class="s-list s-approval__info">',
 	      '<tr class="s-list__head"><th colspan="2">Request Information</th></tr>',
 	      '<tr class="s-list__row"><td>Request ID:</td><td>', $req_id, '</td></tr>',
-	      '<tr class="s-list__row"><td>Domain:</td><td>', encode_entities($rec->{domain} || '?'), '</td></tr>',
+	      '<tr class="s-list__row"><td>Domain:</td><td>', _request_domain_html($rec, $operation, $original_data), '</td></tr>',
 	      '<tr class="s-list__row"><td>Record Type:</td><td>', encode_entities($type_name), '</td></tr>',
 	      '<tr class="s-list__row"><td>Operation:</td><td>', encode_entities($op_name{$operation} || $operation), '</td></tr>',
 	      '<tr class="s-list__row"><td>Status:</td><td><span class="s-approval__badge">',

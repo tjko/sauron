@@ -21,6 +21,8 @@ our %perms = (alevel => 0);
 
 use NetAddr::IP;
 use Sauron::CGI::Hosts;
+use Sauron::CGI::Approvals;
+use Sauron::Approval;
 
 my ($needed, @alerts, $added, %by_domain, $rendered);
 {
@@ -71,27 +73,65 @@ is(Sauron::CGI::Hosts::restricted_add_host($rec), 42,
    'no approval needed: the record is added');
 
 # renaming a protected host: the old name needs approval
-%by_domain = (www => 3, lab2 => undef);
+# (%by_domain: "op:domain" => policy, else "domain" => policy)
+{
+    no warnings qw(redefine prototype);
+    *Sauron::CGI::Hosts::check_approval_needed = sub {
+        my ($z, $op, $type, $domain) = @_;
+        return $by_domain{"$op:$domain"} if (exists $by_domain{"$op:$domain"});
+        return (%by_domain ? $by_domain{$domain} : $needed);
+    };
+}
+sub policy { Sauron::CGI::Hosts::_approval_policy(5, 'M', 1, $_[0],
+                                                   { type => $_[1] // 1,
+                                                     domain => $_[2] // 'www' }) }
+%by_domain = (www => 3);
 $rendered = 0;
 is(Sauron::CGI::Hosts::_maybe_submit_approval($state, 'M', 1, 'lab2', 7,
                                                { id => 7, domain => 'lab2' },
                                                { id => 7, type => 1, domain => 'www' }),
    1, 'renamed protected host: approval asked');
 ok($rendered, '... the approval form is shown');
-is(Sauron::CGI::Hosts::_approval_policy(5, 'M', 1, 'lab2',
-                                        { type => 1, domain => 'www' }),
-   3, '... with the policy of the old name');
-%by_domain = (www => -1, lab2 => undef);
-is(Sauron::CGI::Hosts::_approval_policy(5, 'M', 1, 'lab2',
-                                        { type => 1, domain => 'www' }),
-   -1, 'check of the old name failed: -1');
-%by_domain = (www => undef, lab2 => 4);
-is(Sauron::CGI::Hosts::_approval_policy(5, 'M', 1, 'lab2',
-                                        { type => 1, domain => 'www' }),
-   4, 'the new name needs approval');
+is(policy('lab2'), 3, '... with the policy of the old name');
+%by_domain = ('D:www' => 5);
+is(policy('lab2'), 5, 'an old name protected for delete only');
+%by_domain = ('A:lab2' => 6);
+is(policy('lab2'), 6, 'a new name protected for add only');
+%by_domain = ('D:www' => 5);
+is(policy('www'), undef, 'no rename: delete policy not used');
+%by_domain = (www => 3, lab2 => 3);
+is(policy('lab2'), 3, 'both names under one policy');
+%by_domain = (www => 3, lab2 => 4);
+is(policy('lab2'), -2, 'two policies: refused');
+@alerts = ();
+is(Sauron::CGI::Hosts::_maybe_submit_approval($state, 'M', 1, 'lab2', 7,
+                                               { id => 7, domain => 'lab2' },
+                                               { id => 7, type => 1, domain => 'www' }),
+   1, '... the change is not made');
+like($alerts[0] // '', qr/different policies/, '... the user is told');
+%by_domain = (www => -1);
+is(policy('lab2'), -1, 'check of the old name failed: -1');
+%by_domain = ('D:www' => -1);
+is(policy('lab2'), -1, 'delete check of the old name failed: -1');
+%by_domain = ('A:www' => 3);
 is(Sauron::CGI::Hosts::_approval_policy(5, 'A', 1, 'www',
                                         { type => 1, domain => 'lab2' }),
-   undef, 'an add is checked for its name only');
+   3, 'an add is checked for its name only');
+%by_domain = ('M:www' => 7);
+is(policy('www', 1, 'www'), 7, 'a modify without rename');
+%by_domain = ('M:www' => undef, 'D:www' => 8);
+is(policy('www', 1, 'www') // 'undef', 'undef', '... the delete policy not used');
+%by_domain = ('A:www' => 9);
+is(policy('www', 101, 'www'), 9, 'a type change (Enable) checks the add');
 %by_domain = ();
+
+# the approvers see the old name of a renamed record
+my $orig = Sauron::Approval::_serialize({ domain => 'www', type => 1 });
+is(Sauron::CGI::Approvals::_request_domain_html({ domain => 'lab2' }, 'M', $orig),
+   'www --&gt; lab2', 'request page: old --> new');
+is(Sauron::CGI::Approvals::_request_domain_html({ domain => 'www' }, 'M', $orig),
+   'www', '... not renamed');
+is(Sauron::CGI::Approvals::_request_domain_html({ domain => '<b>' }, 'A', undef),
+   '&lt;b&gt;', '... an add, escaped');
 
 done_testing();

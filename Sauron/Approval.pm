@@ -176,6 +176,8 @@ sub submit_change_request {
 
 	return undef unless ($zone_id > 0 && $requestor_id > 0);
 	return undef unless ($operation =~ /^[AMD]$/);
+	# -1 from check_approval_needed(): not "no policy"
+	return undef if (defined $policy_id && $policy_id < 0);
 
 	$change_data = _serialize($change_data_ref);
 	$original_data = _serialize($original_data_ref) if ($original_data_ref);
@@ -800,12 +802,13 @@ sub _send_approval_email {
 	return 0 unless ($main::SAURON_MAILER);
 
 	db_query("SELECT u.email, r.id, r.zone_id, r.operation, r.change_data, " .
-		 "z.name " .
+		 "z.name, r.original_data " .
 		 "FROM users u, dns_change_requests r, zones z " .
 		 "WHERE u.id = \$1 AND r.id = \$2 AND r.zone_id = z.id",
 		 \@q, $user_id, $request_id);
 	return 0 unless (@q > 0);
 	($email, $req_id, $zone_id, $operation, $change_data, $zone_name) = @{$q[0]};
+	my $original_data = $q[0][6];
 
 	# Extract record details from change_data
 	$record_domain = '(unknown)';
@@ -818,6 +821,13 @@ sub _send_approval_email {
 			$record_type = $rec->{type} if (defined $rec->{type});
 			$record_type_text = _host_type_to_text($record_type);
 		}
+	}
+	# a renamed record: the old name too
+	if ($operation eq 'M' && defined $original_data && $original_data ne '') {
+		my $orig = _deserialize($original_data);
+		$record_domain = "$orig->{domain} --> $record_domain"
+		  if ($orig && ref($orig) eq 'HASH' && defined $orig->{domain} &&
+		      $orig->{domain} ne $record_domain);
 	}
 
 	$op_text = _operation_code_to_text($operation);

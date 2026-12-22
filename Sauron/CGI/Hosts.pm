@@ -216,10 +216,7 @@ sub _submit_pending_approval_request {
 
   $policy_id = _approval_policy($state->{zoneid}, $operation, $host_type,
                                $domain, $original_ref);
-  if (defined $policy_id && $policy_id < 0) {
-    alert1("Cannot check whether the change needs approval. Try again later.");
-    return 1;
-  }
+  return 1 if (_approval_policy_failed($policy_id));
   unless ($policy_id) {
     alert1("Approval is no longer required for this change. Submit the change again.");
     return 1;
@@ -244,18 +241,48 @@ sub _submit_pending_approval_request {
 # _approval_policy(zone_id, operation, host_type, domain, original_ref)
 # check_approval_needed() for a change; a modification is checked for the
 # record before the change (original_ref) too, so that renaming a
-# protected host does not avoid its approval. -1 when a check failed.
+# protected host does not avoid its approval: as a modification and
+# a delete of the old record and an add of the new one. -1 when a check
+# failed, -2 when the old and the new record need different policies.
 sub _approval_policy {
   my ($zone_id, $operation, $host_type, $domain, $original_ref) = @_;
   my $policy_id = check_approval_needed($zone_id, $operation, $host_type, $domain);
 
   return $policy_id if (defined $policy_id && $policy_id < 0);
-  if ($operation eq 'M' && ref($original_ref) eq 'HASH') {
-    my $old = check_approval_needed($zone_id, $operation,
-                                    $original_ref->{type}, $original_ref->{domain});
-    $policy_id = $old if (defined $old && ($old < 0 || !$policy_id));
+  return $policy_id unless ($operation eq 'M' && ref($original_ref) eq 'HASH');
+  my ($otype, $odomain) = ($original_ref->{type}, $original_ref->{domain});
+  my $renamed = (lc($odomain // '') ne lc($domain // '') ||
+                 int($otype // 0) != int($host_type // 0));
+
+  # the old record: modified, and removed when renamed
+  my @old = (check_approval_needed($zone_id, 'M', $otype, $odomain));
+  push(@old, check_approval_needed($zone_id, 'D', $otype, $odomain)) if ($renamed);
+  # the new record: added when renamed
+  my @new = ($policy_id);
+  push(@new, check_approval_needed($zone_id, 'A', $host_type, $domain)) if ($renamed);
+  for my $p (@old, @new) {
+    return -1 if (defined $p && $p < 0);
   }
-  return $policy_id;
+  my ($old) = grep { defined $_ } @old;
+  my ($new) = grep { defined $_ } @new;
+  return $new unless (defined $old);
+  # the approvers of the old record decide; a rename between two
+  # policies needs both, which one request cannot have
+  return -2 if (defined $new && $new != $old);
+  return $old;
+}
+
+# _approval_policy_failed(policy_id) -> 1 (with an alert) / 0
+sub _approval_policy_failed {
+  my ($policy_id) = @_;
+  return 0 unless (defined $policy_id && $policy_id < 0);
+  if ($policy_id == -2) {
+    alert1("The old and the new name need approval by different policies. " .
+           "Delete the record and add it with the new name instead.");
+  } else {
+    alert1("Cannot check whether the change needs approval. Try again later.");
+  }
+  return 1;
 }
 
 sub _maybe_submit_approval {
@@ -272,11 +299,8 @@ sub _maybe_submit_approval {
   write2log("DEBUG: check_approval_needed returned " . (defined $policy_id ? "policy_id=$policy_id" : "undef"));
   
   return 0 unless ($policy_id);
-  if ($policy_id < 0) {
-    # the change is not made
-    alert1("Cannot check whether the change needs approval. Try again later.");
-    return 1;
-  }
+  # the change is not made
+  return 1 if (_approval_policy_failed($policy_id));
 
   %pending = (
     zoneid => int($state->{zoneid} || 0),
@@ -1875,6 +1899,9 @@ sub menu_handler {
   }
     }
 
+    # Enable: a reservation becomes a host; the record before the change
+    # (for the approval check) keeps its type
+    my $enable_type = $host{type};
     $host{type}=1 if ($sub eq 'Enable');
     return unless ($id > 0);
     if (check_perms('host',$host{domain})) {
@@ -1920,6 +1947,7 @@ sub menu_handler {
 
       my $update_ok;
       my %oldhost=%host;
+      $oldhost{type} = $enable_type if ($sub eq 'Enable');
       my @old_ips;
       my $useInet4 = 0;
       my $useInet6 = 0;
