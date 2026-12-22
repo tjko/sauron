@@ -14,16 +14,27 @@
 	  completes a level; the approvers of the last level (or a
 	  superuser) can apply or reject a request that no level waits
 	  for (they are e-mailed when a level change leaves it so; it is
-	  not applied over a host changed since). A failed read never applies a change: a submission leaves
-	  nothing behind (one transaction, e-mails after it), otherwise
-	  the request is caught up by the next decision or reminder run.
-	  Reminders and the pending lists only go to the current
-	  approvers. Deleting or changing a policy, rule, level or
-	  approver no longer puts the id into the SQL unchecked. sql/approval_workflow.sql and
+	  not applied over a host changed since). A failed read never
+	  applies a change: a submission leaves nothing behind (one
+	  transaction, e-mails after it), otherwise the request is caught
+	  up by the next decision or reminder run. Reminders and the
+	  pending lists only go to the current approvers. Deleting or
+	  changing a policy, rule, level or approver no longer puts the
+	  id into the SQL unchecked. sql/approval_workflow.sql and
 	  sql/dbconvert_1.7to1.8 updated (new table
 	  dns_change_passed_levels, one dns_change_approvals entry per
 	  request, level and user); databases at 1.8 already:
 	  sql/dbconvert_1.8_approval_levels [svamberg]
+
+	- Security: approval request data (the payload of the approval
+	  form, change_data and original_data) was read with eval, and the
+	  form payload was signed with md5(SAURON_KEY|uid|payload) while
+	  SAURON_KEY is empty by default: any user who could edit a host
+	  in a zone with an approval policy could run Perl code in the web
+	  server. The data is now read as plain data only (hashes, arrays,
+	  strings, numbers), and the payload is signed with HMAC-SHA256 and
+	  a random key kept in the settings table ('approval_key', made on
+	  first use) [svamberg]
 
 	- Approval workflow: an approved request whose change could not be
 	  applied stayed pending for ever, as every approver had already
