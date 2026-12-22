@@ -163,17 +163,89 @@ subtest 'a request whose level was deleted goes on to the next one' => sub {
     db_exec("UPDATE dns_change_requests SET status='R' WHERE id=$req");
 };
 
-subtest 'a failed query of the levels does not apply the change' => sub {
+subtest 'a failed query of the levels at submission' => sub {
     add_level($level1, 1);
     my $before = info_of();
     $fail_query = qr/FROM approval_levels/;
     my $req = submit_modify('db-error');
     $fail_query = undef;
-    ok($req, 'request submitted');
-    is(status_of($req), 'P', 'request pending');
+    ok(!$req, 'submitting fails');
+    is(field("SELECT status FROM dns_change_requests WHERE zone_id=$zoneid " .
+             "ORDER BY id DESC LIMIT 1"), 'C', 'the request is cancelled');
     is(info_of(), $before, 'change not applied');
     del_level($level1);
+};
+
+subtest 'a failed query of the next level does not apply the change' => sub {
+    add_level($level1, 1);
+    add_level($level2, 2);
+    my $before = info_of();
+    my $req = submit_modify('advance-error');
+    %state = (uid => $approver, superuser => 'no');
+    $fail_query = qr/level_order > /;
+    my ($st, $msg) = record_approval_decision_web($req, $approver, 'A', 'ok');
+    $fail_query = undef;
+    is($st, 'error', 'decision not completed');
+    is(status_of($req), 'P', 'request pending');
+    is(level_of($req), 1, '... at level 1');
+    is(info_of(), $before, 'change not applied');
+    ($st, $msg) = record_approval_decision_web($req, $approver, 'A', 'again');
+    is($st, 'ok', 'the decision again moves it on') or diag($msg);
+    is(level_of($req), 2, '... to level 2');
+    is(info_of(), $before, 'change not applied yet');
+    ($st, $msg) = record_approval_decision_web($req, $approver, 'A', 'ok2');
+    is($st, 'ok', 'level 2 approved') or diag($msg);
+    is(info_of(), 'advance-error', 'change applied');
+    ($st, $msg) = record_approval_decision_web($req, $approver, 'A', 'x');
+    is($st, 'error', 'no decision on an applied request');
+    del_level($level1);
+    del_level($level2);
+};
+
+subtest 'deleting the level of a waiting request' => sub {
+    add_level($level1, 1);
+    add_level($level2, 2);
+    my $before = info_of();
+    my $req = submit_modify('deleted-level');
+    del_level($level1);
+    is(approval_levels_changed($polid), 0, 'levels changed');
+    is(level_of($req), 2, 'request moved to level 2');
+    is(waiting($req), 1, 'the approver of level 2 is asked');
+    is(info_of(), $before, 'change not applied');
+    del_level($level2);
+    is(approval_levels_changed($polid), 0, 'last level deleted');
+    is(status_of($req), 'P', 'request still pending');
+    is(info_of(), $before, '... and not applied');
     db_exec("UPDATE dns_change_requests SET status='R' WHERE id=$req");
+};
+
+subtest 'a decision on a request whose level was deleted' => sub {
+    add_level($level1, 1);
+    add_level($level2, 2);
+    my $before = info_of();
+    my $req = submit_modify('decided-later');
+    del_level($level1);
+    %state = (uid => $approver, superuser => 'no');
+    my ($st, $msg) = record_approval_decision_web($req, $approver, 'A', 'ok');
+    is($st, 'ok', 'decided at level 2') or diag($msg);
+    is(info_of(), 'decided-later', 'change applied');
+    del_level($level2);
+};
+
+subtest 'renumbering the level of a waiting request' => sub {
+    add_level($level1, 1);
+    my $req = submit_modify('renumbered');
+    db_exec("UPDATE approval_levels SET level_order=3 WHERE id=$level1");
+    is(approval_levels_changed($polid), 0, 'levels changed');
+    is(level_of($req), 3, 'request at the new number');
+    is(field("SELECT count(*) FROM dns_change_approvals " .
+             "WHERE request_id=$req AND user_id=$approver"), 1,
+       'the approver is not asked twice');
+    %state = (uid => $approver, superuser => 'no');
+    my ($st, $msg) = record_approval_decision_web($req, $approver, 'A', 'ok');
+    is($st, 'ok', 'approved') or diag($msg);
+    is(info_of(), 'renumbered', 'change applied');
+    del_level($level1);
 };
 
 subtest 'a policy without levels applies the change at once' => sub {

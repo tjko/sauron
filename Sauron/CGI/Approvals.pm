@@ -316,8 +316,10 @@ sub _is_user_approver_for_request {
   return 0 unless (@req > 0);
   ($policy_id, $current_level) = @{$req[0]};
   
-  # Get level_id for current approval level
-  db_query("SELECT id FROM approval_levels WHERE policy_id = \$1 AND level_order = \$2",
+  # Get level_id for current approval level, or the next one when it
+  # was deleted (a decision moves the request there)
+  db_query("SELECT id FROM approval_levels WHERE policy_id = \$1 " .
+           "AND level_order >= \$2 ORDER BY level_order LIMIT 1",
            \@level, $policy_id, $current_level);
   return 0 unless (@level > 0);
   $level_id = $level[0][0];
@@ -1130,18 +1132,33 @@ sub add_level {
 sub update_level {
   my ($rec) = @_;
   my $user = _audit_user();
-  return db_exec("UPDATE approval_levels SET " .
+  my $res = db_exec("UPDATE approval_levels SET " .
                  "level_order=" . $rec->{level_order} . ", " .
                  "level_type=" . db_encode_str($rec->{level_type}) . ", " .
                  "name=" . db_encode_str($rec->{name}) . ", " .
                  "comment=" . db_encode_str($rec->{comment}) . ", " .
                  "mdate=CURRENT_TIMESTAMP, muser=" . db_encode_str($user) .
                  " WHERE id=" . $rec->{id});
+  # pending requests of a renumbered level move on
+  _level_policy_changed($rec->{id}) if ($res >= 0);
+  return $res;
 }
 
 sub delete_level {
   my ($id) = @_;
-  return db_exec("DELETE FROM approval_levels WHERE id = " . $id);
+  my @q;
+  db_query("SELECT policy_id FROM approval_levels WHERE id = " . int($id), \@q);
+  my $res = db_exec("DELETE FROM approval_levels WHERE id = " . $id);
+  # pending requests of the deleted level move on to the next one
+  approval_levels_changed($q[0][0]) if ($res >= 0 && @q > 0);
+  return $res;
+}
+
+sub _level_policy_changed {
+  my ($level_id) = @_;
+  my @q;
+  db_query("SELECT policy_id FROM approval_levels WHERE id = " . int($level_id), \@q);
+  approval_levels_changed($q[0][0]) if (@q > 0);
 }
 
 sub get_approver {
