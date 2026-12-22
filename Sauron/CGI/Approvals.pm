@@ -1508,8 +1508,16 @@ sub _process_approval_action {
 	$user_id = $main::state{uid};
 	return unless ($user_id > 0);
 	
-	# a decision whose move to the next level failed: move it now
-	approval_sync_request($req_id, 1);
+	# the user's decision was recorded, but moving the request to the
+	# next level failed: move it now (only for those who decided on it)
+	unless (_is_user_approver_for_request($req_id)) {
+		my @mine;
+		approval_sync_request($req_id, 1)
+		  if (db_query("SELECT 1 FROM dns_change_approvals WHERE " .
+			       "request_id = \$1 AND user_id = \$2 AND " .
+			       "decision IS NOT NULL", \@mine, $req_id,
+			       $user_id) >= 0 && @mine > 0);
+	}
 
 	# Check if current user is an approver for this request
 	unless (_is_user_approver_for_request($req_id)) {
