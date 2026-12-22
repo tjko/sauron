@@ -1210,7 +1210,9 @@ sub _show_request {
 
 	# Deserialize change_data
 	my $rec = approval_deserialize($change_data);
-	return unless ($rec && ref($rec) eq 'HASH');
+	my $unreadable = !($rec && ref($rec) eq 'HASH');
+	# still show the request, so that it can be rejected
+	$rec = {} if ($unreadable);
 
 	# Get requestor name
 	db_query("SELECT username FROM users WHERE id = \$1", \@usr, $requestor_id);
@@ -1228,6 +1230,8 @@ sub _show_request {
 	my $type_name = $type_names{$rec->{type} || 0} || "Type " . ($rec->{type} || 'unknown');
 
 	print h2('Approval Request Details');
+	alert1('The record data of this request cannot be read. ' .
+	       'Reject it and submit the change again.') if ($unreadable);
 
 	# Approval status drives both colour and an icon prefix in CSS, so the
 	# meaning carries through to operators who can't tell tints apart.

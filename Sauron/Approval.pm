@@ -678,6 +678,9 @@ sub _retry_or_close {
 	# a host changed since (by hand or by another request). This check
 	# only gives the message; apply_change() checks again under a lock.
 	my $changed = _host_changed_since_submission($request_id);
+	return ('error', 'The original record of the request cannot be ' .
+		'read. Reject this request and submit the change again.')
+	  if ($changed == -2);
 	return ('error', 'Cannot check the host, try again')
 	  if ($changed < 0);
 	return ('error', 'The host has changed or was deleted since the ' .
@@ -693,12 +696,13 @@ sub _retry_or_close {
 	return ('error', 'Failed to apply change');
 }
 
-# _host_changed_since_submission(request_id[, lock]) -> 1/0/-1
+# _host_changed_since_submission(request_id[, lock]) -> 1/0/-1/-2
 # 1 when the host of a Modify or Delete request was modified or deleted
 # after the request copied it (original_data, a get_host() record with
 # mdate): mdate or a field of HOST_CHECK_FIELDS differs; -1 when a query
-# failed. With lock (inside a transaction) the host row stays locked
-# (FOR UPDATE) until the transaction ends.
+# failed, -2 when original_data cannot be read. With lock (inside a
+# transaction) the host row stays locked (FOR UPDATE) until the
+# transaction ends.
 # Not seen: an edit within the same second as the copy that changes
 # only the entries of the host (IPs, MX, ...); mdate has one-second
 # resolution and the entries are not compared.
@@ -712,7 +716,7 @@ sub _host_changed_since_submission {
 	return 0 unless (@rq > 0 && $rq[0][0] =~ /^[MD]$/ && $rq[0][1] > 0);
 	my $orig = approval_deserialize($rq[0][2]);
 	# a copy that cannot be read: nothing to compare against
-	return -1 if (!defined $orig && defined $rq[0][2] && $rq[0][2] ne '');
+	return -2 if (!defined $orig && defined $rq[0][2] && $rq[0][2] ne '');
 	# no copied mdate key: data not from get_host(), nothing to compare
 	return 0 unless (ref($orig) eq 'HASH' && exists $orig->{mdate});
 	return -1 if (db_query("SELECT mdate FROM hosts WHERE id = \$1" .
