@@ -1054,9 +1054,32 @@ sub get_rule {
   return 0;
 }
 
+# _rule_regexp_error(rec) -> message or ''
+# An approval rule with an invalid regexp would need approval for every
+# change (check_approval_needed()): refuse to save it.
+sub _rule_regexp_error {
+  my ($rec) = @_;
+  my $re = $rec->{domain_regexp};
+  return "Invalid domain regexp" .
+         ($@ =~ /^(.*?) at /s ? ": $1" : '')
+    if (defined $re && $re ne '' && !eval { qr/$re/; 1 });
+  foreach my $t (split(/\s*,\s*/, $rec->{record_types} // '')) {
+    next unless ($t =~ /^re:(.*)$/i);
+    my $tre = $1;
+    return "Invalid record types regexp '$t'" .
+           ($@ =~ /^(.*?) at /s ? ": $1" : '')
+      unless (eval { qr/$tre/; 1 });
+  }
+  return '';
+}
+
 sub add_rule {
   my ($rec) = @_;
   my $user = _audit_user();
+  if (my $err = _rule_regexp_error($rec)) {
+    alert1($err);
+    return -1;
+  }
   my $policy_id = int($rec->{policy_id});
   $policy_id = int(scalar param('policy_id')) unless ($policy_id > 0);
   $policy_id = int(scalar param('add_rule_policy_id')) unless ($policy_id > 0);
@@ -1077,6 +1100,10 @@ sub add_rule {
 sub update_rule {
   my ($rec) = @_;
   my $user = _audit_user();
+  if (my $err = _rule_regexp_error($rec)) {
+    alert1($err);
+    return -1;
+  }
 
   return db_exec("UPDATE approval_rules SET " .
                  "record_types=" . db_encode_str($rec->{record_types}) . ", " .
@@ -1190,21 +1217,6 @@ sub _deserialize {
 }
 
 # Show approval request details
-# _request_domain_html(rec, operation, original_data) -> html
-# The domain of a request; a renamed record (modify) as "old --> new".
-sub _request_domain_html {
-	my ($rec, $operation, $original_data) = @_;
-	my $html = encode_entities($rec->{domain} || '?');
-
-	if ($operation eq 'M' && defined $original_data && $original_data ne '') {
-		my $orig = _deserialize($original_data);
-		$html = encode_entities($orig->{domain}) . ' --&gt; ' . $html
-		  if (ref($orig) eq 'HASH' && defined $orig->{domain} &&
-		      $orig->{domain} ne ($rec->{domain} // ''));
-	}
-	return $html;
-}
-
 sub _show_request {
 	my ($req_id, $zoneid, $selfurl) = @_;
 	my (@req, @usr, @lvl, @tokens);
@@ -1268,7 +1280,7 @@ sub _show_request {
 	print '<table class="s-list s-approval__info">',
 	      '<tr class="s-list__head"><th colspan="2">Request Information</th></tr>',
 	      '<tr class="s-list__row"><td>Request ID:</td><td>', $req_id, '</td></tr>',
-	      '<tr class="s-list__row"><td>Domain:</td><td>', _request_domain_html($rec, $operation, $original_data), '</td></tr>',
+	      '<tr class="s-list__row"><td>Domain:</td><td>', encode_entities($rec->{domain} || '?'), '</td></tr>',
 	      '<tr class="s-list__row"><td>Record Type:</td><td>', encode_entities($type_name), '</td></tr>',
 	      '<tr class="s-list__row"><td>Operation:</td><td>', encode_entities($op_name{$operation} || $operation), '</td></tr>',
 	      '<tr class="s-list__row"><td>Status:</td><td><span class="s-approval__badge">',
