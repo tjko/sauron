@@ -90,6 +90,9 @@ is(check_approval_needed(1, 'A', 2, 'other.example'), -1, 'rules not read: -1');
 $fail = undef;
 ok(!defined check_approval_needed(1, 'A', 2, 'other.example'), 'no rule matches');
 
+is(check_approval_needed(1, 'A', 2, 'WWW.example'), 1,
+   'domain names match case-insensitively');
+
 # an invalid regexp needs approval
 $policies{3}{rules} = [ { record_types => '', domain_regexp => '(' } ];
 is(check_approval_needed(1, 'A', 2, 'other.example'), 3,

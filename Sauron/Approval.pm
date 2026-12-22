@@ -65,7 +65,9 @@ my %host_type_aliases = (
 #   Returns policy_id if approval is needed, undef otherwise, and -1
 #   when the policies or rules cannot be read (the change must not be
 #   made then). A rule with an invalid regexp matches: approval is
-#   needed rather than skipped.
+#   needed rather than skipped. Domain names match case-insensitively.
+#   (Placeholders '?': the queries run with both database backends, as
+#   every host change in the web UI depends on them.)
 sub check_approval_needed {
 	my ($zone_id, $operation, $host_type, $domain) = @_;
 	my ($flag_col, @pols, @rules);
@@ -79,7 +81,7 @@ sub check_approval_needed {
 		     'on_delete');
 
 	if (db_query("SELECT id, match_mode FROM approval_policies " .
-		     "WHERE zone_id = \$1 AND active = true AND $flag_col = true " .
+		     "WHERE zone_id = ? AND active = true AND $flag_col = true " .
 		     "ORDER BY id", \@pols, $zone_id) < 0) {
 		write2log("approval: cannot read the policies of zone $zone_id");
 		return -1;
@@ -90,7 +92,7 @@ sub check_approval_needed {
 		my @r; my $rmatch; my $match_count = 0; my $rule_count = 0;
 
 		if (db_query("SELECT record_types, domain_regexp FROM approval_rules " .
-			     "WHERE policy_id = \$1", \@r, $policy_id) < 0) {
+			     "WHERE policy_id = ?", \@r, $policy_id) < 0) {
 			write2log("approval: cannot read the rules of policy $policy_id");
 			return -1;
 		}
@@ -140,7 +142,7 @@ sub check_approval_needed {
 			if (defined $re && $re ne '') {
 				$re_ok = 0;
 				eval {
-					$re_ok = ($domain =~ /$re/) ? 1 : 0;
+					$re_ok = ($domain =~ /$re/i) ? 1 : 0;
 				};
 				if ($@) {
 					write2log("approval: invalid regexp '$re' for policy $policy_id");

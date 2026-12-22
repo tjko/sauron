@@ -22,10 +22,13 @@ our %perms = (alevel => 0);
 use NetAddr::IP;
 use Sauron::CGI::Hosts;
 
-my ($needed, @alerts, $added);
+my ($needed, @alerts, $added, %by_domain, $rendered);
 {
     no warnings qw(redefine prototype);
-    *Sauron::CGI::Hosts::check_approval_needed = sub { return $needed; };
+    *Sauron::CGI::Hosts::check_approval_needed = sub {
+        return (%by_domain ? $by_domain{$_[3]} : $needed);
+    };
+    *Sauron::CGI::Hosts::_render_approval_reason_form = sub { $rendered = 1; };
     *Sauron::CGI::Hosts::alert1 = sub { push(@alerts, $_[0]); };
     *Sauron::CGI::Hosts::write2log = sub { };
     *Sauron::CGI::Hosts::check_perms = sub { return 0; };
@@ -66,5 +69,29 @@ $needed = undef;
 $added = 0;
 is(Sauron::CGI::Hosts::restricted_add_host($rec), 42,
    'no approval needed: the record is added');
+
+# renaming a protected host: the old name needs approval
+%by_domain = (www => 3, lab2 => undef);
+$rendered = 0;
+is(Sauron::CGI::Hosts::_maybe_submit_approval($state, 'M', 1, 'lab2', 7,
+                                               { id => 7, domain => 'lab2' },
+                                               { id => 7, type => 1, domain => 'www' }),
+   1, 'renamed protected host: approval asked');
+ok($rendered, '... the approval form is shown');
+is(Sauron::CGI::Hosts::_approval_policy(5, 'M', 1, 'lab2',
+                                        { type => 1, domain => 'www' }),
+   3, '... with the policy of the old name');
+%by_domain = (www => -1, lab2 => undef);
+is(Sauron::CGI::Hosts::_approval_policy(5, 'M', 1, 'lab2',
+                                        { type => 1, domain => 'www' }),
+   -1, 'check of the old name failed: -1');
+%by_domain = (www => undef, lab2 => 4);
+is(Sauron::CGI::Hosts::_approval_policy(5, 'M', 1, 'lab2',
+                                        { type => 1, domain => 'www' }),
+   4, 'the new name needs approval');
+is(Sauron::CGI::Hosts::_approval_policy(5, 'A', 1, 'www',
+                                        { type => 1, domain => 'lab2' }),
+   undef, 'an add is checked for its name only');
+%by_domain = ();
 
 done_testing();

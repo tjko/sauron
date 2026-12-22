@@ -200,16 +200,6 @@ sub _submit_pending_approval_request {
     return 1;
   }
 
-  $policy_id = check_approval_needed($state->{zoneid}, $operation, $host_type, $domain);
-  if (defined $policy_id && $policy_id < 0) {
-    alert1("Cannot check whether the change needs approval. Try again later.");
-    return 1;
-  }
-  unless ($policy_id) {
-    alert1("Approval is no longer required for this change. Submit the change again.");
-    return 1;
-  }
-
   $change_ref = _approval_deserialize($pending_ref->{change_data});
   unless ($change_ref && ref($change_ref) eq 'HASH') {
     alert1("Invalid change data for approval request.");
@@ -222,6 +212,17 @@ sub _submit_pending_approval_request {
       alert1("Invalid original data for approval request.");
       return 1;
     }
+  }
+
+  $policy_id = _approval_policy($state->{zoneid}, $operation, $host_type,
+                               $domain, $original_ref);
+  if (defined $policy_id && $policy_id < 0) {
+    alert1("Cannot check whether the change needs approval. Try again later.");
+    return 1;
+  }
+  unless ($policy_id) {
+    alert1("Approval is no longer required for this change. Submit the change again.");
+    return 1;
   }
 
   get_user($state->{user}, \%user);
@@ -240,6 +241,23 @@ sub _submit_pending_approval_request {
 }
 
 
+# _approval_policy(zone_id, operation, host_type, domain, original_ref)
+# check_approval_needed() for a change; a modification is checked for the
+# record before the change (original_ref) too, so that renaming a
+# protected host does not avoid its approval. -1 when a check failed.
+sub _approval_policy {
+  my ($zone_id, $operation, $host_type, $domain, $original_ref) = @_;
+  my $policy_id = check_approval_needed($zone_id, $operation, $host_type, $domain);
+
+  return $policy_id if (defined $policy_id && $policy_id < 0);
+  if ($operation eq 'M' && ref($original_ref) eq 'HASH') {
+    my $old = check_approval_needed($zone_id, $operation,
+                                    $original_ref->{type}, $original_ref->{domain});
+    $policy_id = $old if (defined $old && ($old < 0 || !$policy_id));
+  }
+  return $policy_id;
+}
+
 sub _maybe_submit_approval {
   my ($state, $operation, $host_type, $domain, $host_id, $change_ref, $original_ref) = @_;
   my ($policy_id, %pending);
@@ -247,7 +265,8 @@ sub _maybe_submit_approval {
   # DEBUG: Log approval check parameters
   write2log("DEBUG: check_approval_needed(zone=$state->{zoneid}, op=$operation, type=$host_type, domain=$domain)");
   
-  $policy_id = check_approval_needed($state->{zoneid}, $operation, $host_type, $domain);
+  $policy_id = _approval_policy($state->{zoneid}, $operation, $host_type,
+                               $domain, $original_ref);
   
   # DEBUG: Log result
   write2log("DEBUG: check_approval_needed returned " . (defined $policy_id ? "policy_id=$policy_id" : "undef"));
