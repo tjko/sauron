@@ -1,5 +1,12 @@
 0.9.0 (beta)
 
+	- Approval workflow: a change was applied at once, with no
+	  approval, when its policy had levels but no level 1 (levels
+	  numbered from 2, or level 1 deleted), or when reading the levels
+	  failed. A request now starts at the first level of its policy,
+	  a deleted level passes it on to the next one, and only a policy
+	  without levels applies the change at submission [svamberg]
+
 	- Approval workflow: an approved request whose change could not be
 	  applied stayed pending for ever, as every approver had already
 	  decided. Its page now says that applying failed; Approve tries to

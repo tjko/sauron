@@ -176,7 +176,10 @@ sub submit_change_request {
 		       $requestor_id . "," .
 		       db_encode_str($requestor_email) . "," .
 		       db_encode_str($operation) . "," .
-		       "'P',1," .
+		       # the first level of the policy (not always 1)
+		       "'P',(SELECT COALESCE(MIN(level_order), 1) " .
+		       "FROM approval_levels WHERE policy_id = " .
+		       ($policy_id > 0 ? int($policy_id) : 'NULL') . ")," .
 		       ($host_id > 0 ? $host_id : 'NULL') . "," .
 		       db_encode_str($change_data) . "," .
 		       db_encode_str($original_data) . "," .
@@ -205,17 +208,30 @@ sub process_approval_level {
 	my (@rq, @lv, @ap);
 	my ($policy_id, $current_level, $level_id, $level_order, $level_type);
 
-	db_query("SELECT policy_id, current_level FROM dns_change_requests " .
-		 "WHERE id = \$1", \@rq, $request_id);
+	# a failed query leaves the request pending: never apply it
+	# without the approvals
+	return 0 if (db_query("SELECT policy_id, current_level " .
+			      "FROM dns_change_requests WHERE id = \$1",
+			      \@rq, $request_id) < 0);
 	return 0 unless (@rq > 0);
 	($policy_id, $current_level) = @{$rq[0]};
 
-	db_query("SELECT id, level_order, level_type FROM approval_levels " .
-		 "WHERE policy_id = \$1 AND level_order = \$2", \@lv,
-		 $policy_id, $current_level);
+	# this level, or the next one: the level may have been deleted
+	# since (the request starts at the first level of the policy)
+	return 0 if (db_query("SELECT id, level_order, level_type " .
+			      "FROM approval_levels WHERE policy_id = \$1 " .
+			      "AND level_order >= \$2 " .
+			      "ORDER BY level_order LIMIT 1", \@lv,
+			      $policy_id, $current_level) < 0);
 
+	# no level (left): approved, apply the change
 	if (@lv == 0) {
 		return apply_change($request_id);
+	}
+	if ($lv[0][1] != $current_level) {
+		return 0 if (db_exec("UPDATE dns_change_requests " .
+				     "SET current_level = " . int($lv[0][1]) .
+				     " WHERE id = " . int($request_id)) < 0);
 	}
 
 	($level_id, $level_order, $level_type) = @{$lv[0]};
