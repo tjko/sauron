@@ -70,7 +70,7 @@ sub cleanup {
     db_exec("DELETE FROM hosts WHERE zone=$zoneid");
     db_exec("DELETE FROM zones WHERE id=$zoneid");
     db_exec("DELETE FROM servers WHERE id=$srvid");
-    db_exec("DELETE FROM users WHERE id IN ($approver,$approver2,$other,$other2)");
+    db_exec("DELETE FROM users WHERE id IN ($approver,$approver2,$other,$other2,980011)");
 }
 
 sub field {
@@ -208,10 +208,6 @@ subtest 'a failed query of the next level does not apply the change' => sub {
     is($st, 'error', 'a decision again is refused');
     like($msg, qr/already recorded/, '... already recorded');
     is(status_of($req), 'P', '... not rejected');
-    is(level_of($req), 2, '... but the request moved on');
-    is(field("SELECT count(*) FROM dns_change_approvals WHERE request_id=$req " .
-             "AND user_id=$approver2 AND decision IS NULL"), 1,
-       '... and level 2 is asked');
     as_user($approver2);
     ($st, $msg) = record_approval_decision_web($req, $approver2, 'A', 'ok2');
     is($st, 'ok', 'level 2 approved') or diag($msg);
@@ -440,6 +436,97 @@ subtest 'a rejection that was not completed is completed' => sub {
     is($st, 'rejected', 'the request is rejected') or diag($msg);
     is(info_of(), $before, 'change not applied');
     del_level($level1);
+};
+
+subtest 'deleting an approver who passed a level keeps it passed' => sub {
+    db_exec("INSERT INTO users (id,username) VALUES (980011,'level-gone')");
+    add_level($level1, 1, 980011);
+    add_level($level2, 2, $approver2);
+    my $req = submit_modify('user-gone');
+    %state = (uid => 980011, user => 'level-gone', superuser => 'no');
+    my ($st, $msg) = record_approval_decision_web($req, 980011, 'A', 'ok');
+    is($st, 'ok', 'level 1 approved') or diag($msg);
+    db_exec("DELETE FROM users WHERE id=980011");
+    send_reminder_emails(24);
+    is(level_of($req), 2, 'the request stays at level 2');
+    as_user($approver2);
+    ($st, $msg) = record_approval_decision_web($req, $approver2, 'A', 'ok');
+    is($st, 'ok', 'level 2 approved') or diag($msg);
+    is(info_of(), 'user-gone', 'change applied');
+    del_level($level1);
+    del_level($level2);
+};
+
+subtest 'a level change that completes a level asks who decides' => sub {
+    add_level($level1, 1, $approver, $approver2);   # AND
+    my $before = info_of();
+    my $req = submit_modify('notified');
+    as_user($approver);
+    record_approval_decision_web($req, $approver, 'A', 'ok');
+    my @mailed;
+    {
+        no warnings 'redefine';
+        local *Sauron::Approval::_send_approval_email =
+            sub { push(@mailed, $_[1]); return 1; };
+        as_admin();
+        my $apid = field("SELECT id FROM approval_level_approvers " .
+                         "WHERE level_id=$level1 AND user_id=$approver2");
+        Sauron::CGI::Approvals::delete_approver($apid);
+    }
+    is(info_of(), $before, 'not applied by the level change');
+    is_deeply(\@mailed, [$approver], 'the remaining approver is asked');
+    as_user($approver);
+    my ($st, $msg) = record_approval_decision_web($req, $approver, 'A', 'apply');
+    is($st, 'ok', 'the approver applies it') or diag($msg);
+    is(info_of(), 'notified', 'change applied');
+    del_level($level1);
+};
+
+subtest 'a failed read of the apply state is an error' => sub {
+    add_level($level1, 1);
+    my $before = info_of();
+    my $req = submit_modify('state-error');
+    as_user($approver);
+    ($fail_query, $fail_skip) = (qr/Apply again:/, 0);
+    my ($st) = record_approval_decision_web($req, $approver, 'A', 'ok');
+    $fail_query = undef;
+    is($st, 'error', 'decision refused');
+    is(info_of(), $before, 'change not applied');
+    is(request_apply_failed($req), 0, 'readable again');
+    db_exec("UPDATE dns_change_requests SET status='R' WHERE id=$req");
+    del_level($level1);
+};
+
+subtest 'the migration marks only levels that were passed' => sub {
+    my ($sql) = grep { /^INSERT INTO dns_change_passed_levels/ }
+                do { open(my $f, '<', 'sql/dbconvert_1.8_approval_levels')
+                       or die; <$f> };
+    ok($sql, 'migration statement found');
+    add_level($level1, 1, $approver, $approver2);   # AND
+    add_level($level2, 2, $other2);
+    my $req = submit_modify('migrated');
+    # as left by the old code: at level 3, level 1 approved by one of two
+    db_exec("UPDATE dns_change_requests SET current_level=3 WHERE id=$req");
+    db_exec("UPDATE dns_change_approvals SET decision='A' " .
+            "WHERE request_id=$req AND user_id=$approver");
+    db_exec("INSERT INTO dns_change_approvals (request_id,level_id,user_id," .
+            "decision) VALUES ($req,$level2,$other,'A')");
+    db_exec("DELETE FROM dns_change_passed_levels WHERE request_id=$req");
+    ok(db_exec($sql) >= 0, 'migration runs');
+    is(field("SELECT count(*) FROM dns_change_passed_levels " .
+             "WHERE request_id=$req AND level_id=$level1"), 0,
+       'a partly approved AND level is not passed');
+    is(field("SELECT count(*) FROM dns_change_passed_levels " .
+             "WHERE request_id=$req AND level_id=$level2"), 1,
+       'a level a superuser approved is passed');
+    db_exec("UPDATE dns_change_approvals SET decision='A' " .
+            "WHERE request_id=$req AND user_id=$approver2");
+    ok(db_exec($sql) >= 0, 'migration runs again');
+    is(field("SELECT count(*) FROM dns_change_passed_levels " .
+             "WHERE request_id=$req"), 2, 'an approved AND level is passed');
+    db_exec("UPDATE dns_change_requests SET status='R' WHERE id=$req");
+    del_level($level1);
+    del_level($level2);
 };
 
 subtest 'a superuser approval completes a level' => sub {

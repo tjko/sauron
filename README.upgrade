@@ -228,7 +228,7 @@ sequences, for example:
 
 Databases that are at 1.8 already (converted or created with a
 development version of 0.9.0) need the later changes of the approval
-workflow tables. Run, as DB_USER as above (it can be run more than once):
+workflow tables. Run, as DB_USER as above (running it again does no harm):
 
 	./runsql sql/dbconvert_1.8_approval_levels
 

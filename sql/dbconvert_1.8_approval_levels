@@ -3,15 +3,32 @@
 
 /* For databases converted to 1.8 (dbconvert_1.7to1.8 or createtables)
    before these statements were added to sql/dbconvert_1.7to1.8 and
-   sql/approval_workflow.sql. They can be run more than once. Run as
+   sql/approval_workflow.sql. Run once; running again does no harm. Run as
    the owner of the tables, e.g.:
 
 	./runsql sql/dbconvert_1.8_approval_levels
 */
 
-ALTER TABLE dns_change_approvals ADD COLUMN IF NOT EXISTS completes BOOL NOT NULL DEFAULT false;
-UPDATE dns_change_approvals a SET completes = true FROM users u WHERE u.id = a.user_id AND u.superuser AND a.decision = 'A';
-UPDATE dns_change_approvals a SET completes = true FROM dns_change_requests r, approval_levels l WHERE r.id = a.request_id AND l.id = a.level_id AND l.level_order < r.current_level AND a.decision = 'A';
+/* levels a request passed: they stay passed when their approvers change
+   (or an approver is deleted) */
+CREATE TABLE IF NOT EXISTS dns_change_passed_levels (
+       request_id    INT4 NOT NULL,
+       level_id      INT4 NOT NULL,
+       passed_at     TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+
+       CONSTRAINT dns_change_passed_levels_pkey
+           PRIMARY KEY (request_id, level_id),
+       CONSTRAINT dns_change_passed_levels_request_fk
+           FOREIGN KEY (request_id) REFERENCES dns_change_requests(id) ON DELETE CASCADE,
+       CONSTRAINT dns_change_passed_levels_level_fk
+           FOREIGN KEY (level_id) REFERENCES approval_levels(id) ON DELETE CASCADE
+);
+/* passed levels of waiting requests: a level before the one the request
+   waits at, that every approver it needs approved, or that an approval
+   of a user who is no approver of it (a superuser) completed */
+INSERT INTO dns_change_passed_levels (request_id, level_id) SELECT r.id, l.id FROM dns_change_requests r, approval_levels l WHERE r.status = 'P' AND l.policy_id = r.policy_id AND l.level_order < r.current_level AND NOT EXISTS (SELECT 1 FROM dns_change_approvals a WHERE a.request_id = r.id AND a.level_id = l.id AND a.decision = 'R') AND (EXISTS (SELECT 1 FROM dns_change_approvals a WHERE a.request_id = r.id AND a.level_id = l.id AND a.decision = 'A' AND NOT EXISTS (SELECT 1 FROM approval_level_approvers p WHERE p.level_id = l.id AND p.user_id = a.user_id)) OR (l.level_type = 'O' AND EXISTS (SELECT 1 FROM approval_level_approvers p, dns_change_approvals a WHERE p.level_id = l.id AND a.request_id = r.id AND a.level_id = l.id AND a.user_id = p.user_id AND a.decision = 'A')) OR (l.level_type = 'A' AND EXISTS (SELECT 1 FROM approval_level_approvers p WHERE p.level_id = l.id) AND NOT EXISTS (SELECT 1 FROM approval_level_approvers p WHERE p.level_id = l.id AND NOT EXISTS (SELECT 1 FROM dns_change_approvals a WHERE a.request_id = r.id AND a.level_id = l.id AND a.user_id = p.user_id AND a.decision = 'A')))) ON CONFLICT DO NOTHING;
+/* one entry per request, level and user (keep the decided one, else the
+   oldest) */
 DELETE FROM dns_change_approvals a USING dns_change_approvals b WHERE a.request_id = b.request_id AND a.level_id = b.level_id AND a.user_id = b.user_id AND a.id <> b.id AND a.decision IS NULL AND (b.decision IS NOT NULL OR a.id > b.id);
 DELETE FROM dns_change_approvals a USING dns_change_approvals b WHERE a.request_id = b.request_id AND a.level_id = b.level_id AND a.user_id = b.user_id AND a.id > b.id;
 CREATE UNIQUE INDEX IF NOT EXISTS dns_change_approvals_unique ON dns_change_approvals(request_id, level_id, user_id);

@@ -18,9 +18,10 @@
 	  the request is caught up by the next decision or reminder run.
 	  Deleting a level or an approver no longer puts the id into the
 	  SQL unchecked. sql/approval_workflow.sql and
-	  sql/dbconvert_1.7to1.8 updated (dns_change_approvals: completes
-	  column, one entry per request, level and user); databases at 1.8
-	  already: sql/dbconvert_1.8_approval_levels [svamberg]
+	  sql/dbconvert_1.7to1.8 updated (new table
+	  dns_change_passed_levels, one dns_change_approvals entry per
+	  request, level and user); databases at 1.8 already:
+	  sql/dbconvert_1.8_approval_levels [svamberg]
 
 	- Approval workflow: an approved request whose change could not be
 	  applied stayed pending for ever, as every approver had already

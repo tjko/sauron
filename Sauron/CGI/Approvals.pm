@@ -1359,13 +1359,13 @@ sub _show_request {
 	# Display approval buttons only if request is pending AND current user is an approver
 	if ($status eq 'P') {
 		my $apply_failed = request_apply_failed($req_id);
-		if ($apply_failed) {
+		if ($apply_failed > 0) {
 			alert1('The request is approved, but applying the change failed (see the Audit Log).');
 		}
 		if (_is_user_approver_for_request($req_id)) {
 			print p('<b>Approve</b> tries to apply the change again, ' .
 				'<b>Reject</b> closes the request.')
-			  if ($apply_failed);
+			  if ($apply_failed > 0);
 			print start_form(-method=>'POST', -action=>$selfurl),
 			      hidden(-name=>'menu', -value=>'approvals', -override=>1),
 			      hidden(-name=>'sub', -value=>'approve_action', -override=>1),
