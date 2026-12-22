@@ -370,6 +370,30 @@ subtest 'host changed just before the apply: checked under a lock' => sub {
     is(info_of(), 'stale3', 'the change is applied');
 };
 
+subtest 'no retry when the original record cannot be read' => sub {
+    db_exec("UPDATE hosts SET mdate=6500 WHERE id=$hostid");
+    my $req = submit_modify($polid, 'unreadable');
+    as_user($approver);
+    $fail_apply = 1;
+    record_approval_decision_web($req, $approver, 'A', 'ok');
+    $fail_apply = 0;
+    my $before = info_of();
+    # e.g. stored by an old version, or not plain data
+    db_exec("UPDATE dns_change_requests SET original_data='do { 1 }' " .
+            "WHERE id=$req");
+    my ($st, $msg) = record_approval_decision_web($req, $approver, 'A', 'again');
+    is($st, 'error', 'retry refused');
+    like($msg, qr/cannot be read\. Reject/, '... reject it');
+    is(apply_change($req, 1), 0, 'apply refused');
+    like(field("SELECT message FROM dns_change_audit_log " .
+               "WHERE request_id=$req ORDER BY id DESC LIMIT 1"),
+         qr/original record cannot be read/, '... audit says why');
+    is(info_of(), $before, 'change not applied');
+    is(request_apply_failed($req), 1, 'still marked as failed');
+    ($st) = record_approval_decision_web($req, $approver, 'R', 'unreadable');
+    is($st, 'rejected', 'the request can be closed');
+};
+
 subtest 'no retry when the host cannot be checked' => sub {
     db_exec("UPDATE hosts SET mdate=6000 WHERE id=$hostid");
     my $req = submit_modify($polid, 'unchecked');

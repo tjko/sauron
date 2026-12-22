@@ -841,7 +841,7 @@ sub _list_pending {
     my $domain = '?';
     my $type_name = '?';
     if (defined $change_data) {
-      my $rec = _deserialize($change_data);
+      my $rec = approval_deserialize($change_data);
       if ($rec && ref($rec) eq 'HASH') {
         $domain = $rec->{domain} || '?';
         my $type = $rec->{type} || 0;
@@ -917,7 +917,7 @@ sub _list_all_requests {
     my $domain = '?';
     my $type_name = '?';
     if (defined $change_data) {
-      my $rec = _deserialize($change_data);
+      my $rec = approval_deserialize($change_data);
       if ($rec && ref($rec) eq 'HASH') {
         $domain = $rec->{domain} || '?';
         my $type = $rec->{type} || 0;
@@ -1178,17 +1178,6 @@ sub delete_approver {
   return db_exec("DELETE FROM approval_level_approvers WHERE id = " . $id);
 }
 
-# Helper function to deserialize change_data
-sub _deserialize {
-	my ($text) = @_;
-	return undef unless (defined $text);
-	my $VAR1;
-	# Handle both $VAR1 = {...} format and terse {...} format
-	$text = '$VAR1 = ' . $text unless ($text =~ /^\$VAR1\s*=/);
-	eval $text;
-	return $@ ? undef : $VAR1;
-}
-
 # Show approval request details
 sub _show_request {
 	my ($req_id, $zoneid, $selfurl) = @_;
@@ -1220,8 +1209,10 @@ sub _show_request {
   }
 
 	# Deserialize change_data
-	my $rec = _deserialize($change_data);
-	return unless ($rec && ref($rec) eq 'HASH');
+	my $rec = approval_deserialize($change_data);
+	my $unreadable = !($rec && ref($rec) eq 'HASH');
+	# still show the request, so that it can be rejected
+	$rec = {} if ($unreadable);
 
 	# Get requestor name
 	db_query("SELECT username FROM users WHERE id = \$1", \@usr, $requestor_id);
@@ -1239,6 +1230,8 @@ sub _show_request {
 	my $type_name = $type_names{$rec->{type} || 0} || "Type " . ($rec->{type} || 'unknown');
 
 	print h2('Approval Request Details');
+	alert1('The record data of this request cannot be read. ' .
+	       'Reject it and submit the change again.') if ($unreadable);
 
 	# Approval status drives both colour and an icon prefix in CSS, so the
 	# meaning carries through to operators who can't tell tints apart.
@@ -1285,7 +1278,7 @@ sub _show_request {
 
 	# CNAME target; for a modify also the original one (e.g. alias move).
 	if ($rec->{type} == 4 && defined $rec->{alias_d} && $rec->{alias_d} ne '') {
-		my $orig = _deserialize($original_data);
+		my $orig = approval_deserialize($original_data);
 		my $target = encode_entities($rec->{alias_d});
 		$target = encode_entities($orig->{alias_d}) . ' --&gt; ' . $target
 		  if ($operation eq 'M' && ref($orig) eq 'HASH' &&

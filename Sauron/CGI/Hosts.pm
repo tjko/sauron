@@ -22,7 +22,6 @@ use Net::IP qw(:PROC);
 use Data::Dumper;
 use HTML::Entities;
 use MIME::Base64 qw(encode_base64 decode_base64);
-use Digest::MD5 qw(md5_hex);
 use strict;
 use vars qw($VERSION @ISA @EXPORT);
 
@@ -57,37 +56,6 @@ sub _host_required_data_error($) {
 }
 
 
-sub _approval_serialize {
-  my ($ref) = @_;
-  my $d;
-
-  return undef unless (defined $ref);
-  $d = Data::Dumper->new([$ref]);
-  $d->Terse(1);
-  $d->Indent(0);
-  return $d->Dump();
-}
-
-
-sub _approval_deserialize {
-  my ($text) = @_;
-  my $VAR1;
-
-  return undef unless (defined $text && $text ne '');
-  $text = '$VAR1 = ' . $text unless ($text =~ /^\$VAR1\s*=/);
-  eval $text;
-  return $@ ? undef : $VAR1;
-}
-
-
-sub _approval_payload_signature {
-  my ($state, $payload_b64) = @_;
-  my $secret = (defined($main::SAURON_KEY) ? $main::SAURON_KEY : '');
-
-  return md5_hex($secret . '|' . int($state->{uid} || 0) . '|' . $payload_b64);
-}
-
-
 sub _approval_operation_text {
   my ($operation) = @_;
 
@@ -103,9 +71,13 @@ sub _render_approval_reason_form {
   my ($selfurl, $payload_text, $payload_b64, $payload_sig, $type_text);
 
   $selfurl = $state->{selfurl} || '';
-  $payload_text = _approval_serialize($pending_ref);
+  $payload_text = approval_serialize($pending_ref);
   $payload_b64 = encode_base64(($payload_text || ''), '');
-  $payload_sig = _approval_payload_signature($state, $payload_b64);
+  $payload_sig = approval_payload_signature($state->{uid}, $payload_b64);
+  unless (defined $payload_sig) {
+    alert1("Cannot submit the change for approval (no signing key, see the log).");
+    return;
+  }
   $type_text = $host_types{$pending_ref->{host_type}} || $pending_ref->{host_type};
 
   print h2("Change submitted for approval");
@@ -162,14 +134,15 @@ sub _submit_pending_approval_request {
   $payload_b64 = param('approval_payload') || '';
   $payload_sig = param('approval_sig') || '';
 
-  unless ($payload_b64 ne '' &&
-          $payload_sig eq _approval_payload_signature($state, $payload_b64)) {
+  my $expected_sig = approval_payload_signature($state->{uid}, $payload_b64);
+  unless ($payload_b64 ne '' && defined $expected_sig &&
+          $payload_sig eq $expected_sig) {
     alert1("Invalid or expired approval submission context.");
     return 1;
   }
 
   $payload_text = decode_base64($payload_b64);
-  $pending_ref = _approval_deserialize($payload_text);
+  $pending_ref = approval_deserialize($payload_text);
   unless ($pending_ref && ref($pending_ref) eq 'HASH') {
     alert1("Cannot read pending approval request data.");
     return 1;
@@ -206,14 +179,14 @@ sub _submit_pending_approval_request {
     return 1;
   }
 
-  $change_ref = _approval_deserialize($pending_ref->{change_data});
+  $change_ref = approval_deserialize($pending_ref->{change_data});
   unless ($change_ref && ref($change_ref) eq 'HASH') {
     alert1("Invalid change data for approval request.");
     return 1;
   }
 
   if (defined($pending_ref->{original_data}) && $pending_ref->{original_data} ne '') {
-    $original_ref = _approval_deserialize($pending_ref->{original_data});
+    $original_ref = approval_deserialize($pending_ref->{original_data});
     unless (defined $original_ref && ref($original_ref) eq 'HASH') {
       alert1("Invalid original data for approval request.");
       return 1;
@@ -256,8 +229,8 @@ sub _maybe_submit_approval {
     host_type => int($host_type || 0),
     domain => ($domain || ''),
     host_id => int($host_id || 0),
-    change_data => _approval_serialize($change_ref),
-    original_data => _approval_serialize($original_ref)
+    change_data => approval_serialize($change_ref),
+    original_data => approval_serialize($original_ref)
   );
 
   _render_approval_reason_form($state, \%pending, param('approval_reason'), '');
