@@ -841,7 +841,8 @@ sub _level_passed {
 # Who decides on a pending request now (a superuser always may):
 #  'retry': applying the approved change failed; the approvers of the
 #           level that passed last (dns_change_passed_levels; for a
-#           request without one, the level at current_level), also
+#           request without one, the level at current_level if it
+#           approved the request, else only a superuser), also
 #           when the levels were renumbered or added since
 #  'final': every level approved it, the change is not applied; the
 #           approvers of the last level of the policy
@@ -864,8 +865,10 @@ sub _request_deciders {
 		     "approval_levels l WHERE p.request_id = \$1 AND " .
 		     "l.id = p.level_id ORDER BY p.passed_at DESC, " .
 		     "l.level_order DESC, l.id DESC LIMIT 1), " . $last .
-		     "AND l.level_order = r.current_level " .
-		     "ORDER BY l.id DESC LIMIT 1))" :
+		     "AND l.level_order = r.current_level AND EXISTS " .
+		     "(SELECT 1 FROM dns_change_approvals d WHERE " .
+		     "d.request_id = r.id AND d.level_id = l.id AND " .
+		     "d.decision = 'A') ORDER BY l.id DESC LIMIT 1))" :
 		     $last . "ORDER BY l.level_order DESC, l.id DESC LIMIT 1)");
 	return ('error', undef, [])
 	  if (db_query("SELECT a.user_id FROM approval_level_approvers a " .

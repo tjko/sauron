@@ -827,6 +827,15 @@ subtest 'the migration gives a failed apply to the level that approved it' => su
     ok(request_apply_failed($req), 'apply failed');
     ok(user_may_decide($req, $approver2, 0), 'level 2 approver may retry');
     ok(!user_may_decide($req, $approver, 0), 'level 1 approver may not');
+    # a level that never approved it (added after a failed apply)
+    db_exec("DELETE FROM dns_change_passed_levels WHERE request_id=$req");
+    db_exec("UPDATE dns_change_approvals SET decision=NULL " .
+            "WHERE request_id=$req AND level_id=$level2");
+    ok(db_exec($sql) >= 0, 'migration runs again');
+    is(field("SELECT count(*) FROM dns_change_passed_levels " .
+             "WHERE request_id=$req"), 0, 'no level marked passed');
+    ok(!user_may_decide($req, $approver2, 0),
+       'a level without approval may not retry');
     db_exec("UPDATE dns_change_requests SET status='R' WHERE id=$req");
     del_level($level2);
     del_level($level1);
