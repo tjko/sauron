@@ -536,7 +536,9 @@ sub _apply_change {
 		# committed after this check waits for the change
 		my $changed = _host_changed_since_submission($request_id, 1);
 		$err = 'Apply failed: cannot check the host'
-		  if ($changed < 0);
+		  if ($changed == -1);
+		$err = 'Apply failed: the original record cannot be read'
+		  if ($changed == -2);
 		$err = 'Apply failed: the host has changed or was ' .
 		  'deleted since the request was submitted'
 		  if ($changed > 0);

@@ -385,6 +385,9 @@ subtest 'no retry when the original record cannot be read' => sub {
     is($st, 'error', 'retry refused');
     like($msg, qr/cannot be read\. Reject/, '... reject it');
     is(apply_change($req, 1), 0, 'apply refused');
+    like(field("SELECT message FROM dns_change_audit_log " .
+               "WHERE request_id=$req ORDER BY id DESC LIMIT 1"),
+         qr/original record cannot be read/, '... audit says why');
     is(info_of(), $before, 'change not applied');
     is(request_apply_failed($req), 1, 'still marked as failed');
     ($st) = record_approval_decision_web($req, $approver, 'R', 'unreadable');
