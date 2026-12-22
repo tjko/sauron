@@ -4,10 +4,25 @@
 /* For databases converted to 1.8 (dbconvert_1.7to1.8 or createtables)
    before these statements were added to sql/dbconvert_1.7to1.8 and
    sql/approval_workflow.sql. Run once; running again does no harm. Run as
-   the owner of the tables, e.g.:
+   the owner of all tables (see README.upgrade), e.g.:
 
 	./runsql sql/dbconvert_1.8_approval_levels
 */
+
+/* abort unless current user owns all existing tables */
+SELECT CASE
+       WHEN NOT EXISTS (SELECT 1 FROM pg_tables
+                         WHERE schemaname = 'public' AND tablename = 'zones')
+       THEN CAST('dbconvert_1.8_approval_levels: table public.zones not found in database ' ||
+                 current_database() AS INT4)::TEXT
+       WHEN EXISTS (SELECT 1 FROM pg_tables
+                     WHERE schemaname = 'public' AND tableowner <> current_user)
+       THEN CAST('dbconvert_1.8_approval_levels must be run as the owner of all tables, not as ' ||
+                 current_user || ' (table owners: ' ||
+                 (SELECT string_agg(DISTINCT tableowner, ', ') FROM pg_tables
+                   WHERE schemaname = 'public') || ')' AS INT4)::TEXT
+       ELSE 'ok'
+       END AS owner_check;
 
 /* levels a request passed: they stay passed when their approvers change
    (or an approver is deleted) */

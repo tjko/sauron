@@ -13,7 +13,8 @@
 	  level needs every approver it has, a superuser approval
 	  completes a level; the approvers of the last level (or a
 	  superuser) can apply or reject a request that no level waits
-	  for. A failed read never applies a change: a submission leaves
+	  for (they are e-mailed when a level change leaves it so; it is
+	  not applied over a host changed since). A failed read never applies a change: a submission leaves
 	  nothing behind (one transaction, e-mails after it), otherwise
 	  the request is caught up by the next decision or reminder run.
 	  Reminders and the pending lists only go to the current

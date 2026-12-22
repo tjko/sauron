@@ -176,16 +176,16 @@ sub submit_change_request {
 		       "operation, status, current_level, host_id, change_data, " .
 		       "original_data, reason) " .
 		       "VALUES (" .
-		       $zone_id . "," .
-		       ($policy_id > 0 ? $policy_id : 'NULL') . "," .
-		       $requestor_id . "," .
+		       int($zone_id) . "," .
+		       ($policy_id > 0 ? int($policy_id) : 'NULL') . "," .
+		       int($requestor_id) . "," .
 		       db_encode_str($requestor_email) . "," .
 		       db_encode_str($operation) . "," .
 		       # the first level of the policy (not always 1)
 		       "'P',(SELECT COALESCE(MIN(level_order), 1) " .
 		       "FROM approval_levels WHERE policy_id = " .
 		       ($policy_id > 0 ? int($policy_id) : 'NULL') . ")," .
-		       ($host_id > 0 ? $host_id : 'NULL') . "," .
+		       ($host_id > 0 ? int($host_id) : 'NULL') . "," .
 		       db_encode_str($change_data) . "," .
 		       db_encode_str($original_data) . "," .
 		       db_encode_str($reason) . ") " .
@@ -219,9 +219,13 @@ sub submit_change_request {
 	}
 	_send_approval_email($request_id, $_) for (@mail);
 
-	# no level (to wait at): apply the change now; a failure leaves an
+	# no level (to wait at): apply the change now, unless a level was
+	# added meanwhile (read again under the lock); a failure leaves an
 	# 'X' event (request_apply_failed())
-	apply_change($request_id) if ($r == 0);
+	if ($r == 0 && _lock_request($request_id)) {
+		process_approval_level($request_id);
+		_unlock_request($request_id);
+	}
 
 	return $request_id;
 }
@@ -287,7 +291,12 @@ sub _record_approval_decision_web {
 			       "request_id = \$1 AND user_id = \$2 AND " .
 			       "decision IS NOT NULL", \@mine, $request_id,
 			       $user_id) < 0);
-		return ('error', 'Decision already recorded') if (@mine > 0);
+		if (@mine > 0) {
+			# moving the request on may have failed: the next
+			# level is asked now (never applies)
+			process_approval_level($request_id, 1);
+			return ('error', 'Decision already recorded');
+		}
 		return ('error', ($mode eq 'final' ? 'Level not found' :
 				  'User is not an approver for this level'));
 	}
@@ -317,8 +326,16 @@ sub _record_approval_decision_web {
 	if ($mode eq 'final') {
 		return _reject_request($request_id, $reason, $user_id,
 				       $user_name) if ($decision eq 'R');
+		# approved some time ago maybe: not over a host changed since
+		my $changed = _host_changed_since_submission($request_id);
+		return ('error', 'Cannot check the host, try again')
+		  if ($changed < 0);
+		return ('error', 'The host has changed or was deleted since the ' .
+			'request was submitted. Reject this request and submit ' .
+			'the change again.')
+		  if ($changed > 0);
 		_audit($request_id, $user_id, $user_name, 'A', undef, $reason);
-		return _advance_or_apply($request_id);
+		return _advance_or_apply($request_id, 1);
 	}
 	my ($level_id, $level_order) = ($lvl->{id}, $lvl->{order});
 
@@ -716,9 +733,10 @@ sub _level_approved {
 # request is not pending (or, with no_apply, every level had approved it
 # before: it is not applied then), 1 when it waits at a level, 2 when
 # the change was applied, 3 when applying it failed and 4 (no_apply)
-# when the last level passed now (not applied).
+# when the last level passed now, or the level it waited at was deleted
+# (not applied). check_host: see apply_change().
 sub process_approval_level {
-	my ($request_id, $no_apply, $mail) = @_;
+	my ($request_id, $no_apply, $mail, $check_host) = @_;
 	my (@rq, @to);
 
 	return _level_error($request_id)
@@ -737,8 +755,25 @@ sub process_approval_level {
 	}
 
 	unless ($lvl) {
-		return (@$done ? 4 : 0) if ($no_apply);
-		return (apply_change($request_id) ? 2 : 3);
+		return (apply_change($request_id, $check_host) ? 2 : 3)
+		  unless ($no_apply);
+		return 4 if (@$done);
+		# the level it waited at was deleted: the approvers of the
+		# last level decide now
+		my @last;
+		return _level_error($request_id)
+		  if (db_query("SELECT MAX(l.level_order), " .
+			       "SUM(CASE WHEN l.level_order = r.current_level " .
+			       "THEN 1 ELSE 0 END) FROM approval_levels l, " .
+			       "dns_change_requests r WHERE r.id = \$1 AND " .
+			       "l.policy_id = r.policy_id", \@last,
+			       $request_id) < 0);
+		return 0 unless (@last > 0 && defined $last[0][0] && !$last[0][1]);
+		return _level_error($request_id)
+		  if (db_exec("UPDATE dns_change_requests SET current_level = " .
+			      int($last[0][0]) . " WHERE id = " .
+			      int($request_id)) < 0);
+		return 4;
 	}
 
 	if (!defined $rq[0][1] || $rq[0][1] != $lvl->{order}) {
@@ -885,8 +920,8 @@ sub _level_error {
 # After the level of the request approved it: on to the next level, or
 # apply the change.
 sub _advance_or_apply {
-	my ($request_id) = @_;
-	my $r = process_approval_level($request_id);
+	my ($request_id, $check_host) = @_;
+	my $r = process_approval_level($request_id, 0, undef, $check_host);
 
 	return ('error', 'Cannot read the approval levels, try again')
 	  if ($r < 0);

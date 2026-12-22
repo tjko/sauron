@@ -208,6 +208,10 @@ subtest 'a failed query of the next level does not apply the change' => sub {
     is($st, 'error', 'a decision again is refused');
     like($msg, qr/already recorded/, '... already recorded');
     is(status_of($req), 'P', '... not rejected');
+    is(level_of($req), 2, '... but the request moved on');
+    is(field("SELECT count(*) FROM dns_change_approvals WHERE request_id=$req " .
+             "AND user_id=$approver2 AND decision IS NULL"), 1,
+       '... and level 2 is asked');
     as_user($approver2);
     ($st, $msg) = record_approval_decision_web($req, $approver2, 'A', 'ok2');
     is($st, 'ok', 'level 2 approved') or diag($msg);
@@ -564,6 +568,39 @@ subtest 'a superuser approval completes a level after a failure' => sub {
     my ($st, $msg) = record_approval_decision_web($req, $other, 'A', 'urgent');
     is($st, 'ok', 'the superuser approves again') or diag($msg);
     is(info_of(), 'override-retry', 'change applied');
+    del_level($level1);
+};
+
+subtest 'deleting the level a request waits at' => sub {
+    add_level($level1, 1);
+    add_level($level2, 2, $approver2);
+    my $before = info_of();
+    my $req = submit_modify('last-deleted');
+    as_user($approver);
+    record_approval_decision_web($req, $approver, 'A', 'ok');
+    is(level_of($req), 2, 'waits at level 2');
+    my @mailed;
+    {
+        no warnings 'redefine';
+        local *Sauron::Approval::_send_approval_email =
+            sub { push(@mailed, $_[1]); return 1; };
+        as_admin();
+        ok(Sauron::CGI::Approvals::delete_level($level2) >= 0,
+           'level 2 deleted');
+    }
+    is(info_of(), $before, 'not applied by deleting the level');
+    is(level_of($req), 1, 'the last level decides');
+    is_deeply(\@mailed, [$approver], 'its approver is asked');
+    ok(user_may_decide($req, $approver, 0), 'its approver may decide');
+    # the host changed meanwhile
+    db_exec("UPDATE hosts SET info='by-hand', mdate=mdate+1 WHERE id=$hostid");
+    as_user($approver);
+    my ($st, $msg) = record_approval_decision_web($req, $approver, 'A', 'apply');
+    is($st, 'error', 'not applied over a changed host');
+    like($msg, qr/host has changed/, '... the host changed');
+    is(info_of(), 'by-hand', 'host kept');
+    ($st) = record_approval_decision_web($req, $approver, 'R', 'stale');
+    is($st, 'rejected', 'the approver closes it');
     del_level($level1);
 };
 
