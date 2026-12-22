@@ -782,6 +782,56 @@ subtest 'a lock failure at submission leaves a failed request' => sub {
     is(info_of(), 'lock-failed', 'change applied');
 };
 
+subtest 'a decision whose move on failed is caught up' => sub {
+    add_level($level1, 1, $approver);
+    add_level($level2, 2, $approver2);
+    my $req = submit_modify('caught-up');
+    as_user($approver);
+    # the decision is recorded, then moving on fails
+    ($fail_query, $fail_skip) = (qr/ORDER BY level_order, id/, 2);
+    my ($st, $msg) = record_approval_decision_web($req, $approver, 'A', 'ok');
+    $fail_query = undef;
+    is($st, 'error', 'moving on failed');
+    is(level_of($req), 1, 'still at level 1');
+    ok(!user_may_decide($req, $approver, 0), 'level 1 approver is done');
+    is(approval_sync_request($req, 1), 0, 'caught up (as the web UI does)');
+    is(level_of($req), 2, 'at level 2');
+    is(field("SELECT count(*) FROM dns_change_approvals WHERE " .
+             "request_id=$req AND user_id=$approver2"), 1,
+       'level 2 is asked');
+    ok(user_may_decide($req, $approver2, 0), 'level 2 approver decides');
+    db_exec("UPDATE dns_change_requests SET status='R' WHERE id=$req");
+    del_level($level2);
+    del_level($level1);
+};
+
+subtest 'the migration gives a failed apply to the level that approved it' => sub {
+    my ($sql) = grep { /^INSERT INTO dns_change_passed_levels .*'X'/ }
+                do { open(my $f, '<', 'sql/dbconvert_1.8_approval_levels')
+                       or die; <$f> };
+    ok($sql, 'migration statement found');
+    add_level($level1, 1, $approver);
+    add_level($level2, 2, $approver2);
+    my $req = submit_modify('migrated-failed');
+    # as left by the old code: both approved, the apply failed
+    db_exec("UPDATE dns_change_approvals SET decision='A' WHERE request_id=$req");
+    db_exec("INSERT INTO dns_change_approvals (request_id,level_id,user_id," .
+            "decision) VALUES ($req,$level2,$approver2,'A')");
+    db_exec("UPDATE dns_change_requests SET current_level=2 WHERE id=$req");
+    db_exec("INSERT INTO dns_change_audit_log (request_id,user_name,event," .
+            "message) VALUES ($req,'system','X','failed')");
+    db_exec("DELETE FROM dns_change_passed_levels WHERE request_id=$req");
+    db_exec("INSERT INTO dns_change_passed_levels (request_id,level_id) " .
+            "VALUES ($req,$level1)");
+    ok(db_exec($sql) >= 0, 'migration runs');
+    ok(request_apply_failed($req), 'apply failed');
+    ok(user_may_decide($req, $approver2, 0), 'level 2 approver may retry');
+    ok(!user_may_decide($req, $approver, 0), 'level 1 approver may not');
+    db_exec("UPDATE dns_change_requests SET status='R' WHERE id=$req");
+    del_level($level2);
+    del_level($level1);
+};
+
 subtest 'a policy without levels applies the change at once' => sub {
     my $req = submit_modify('no-levels');
     is(status_of($req), 'A', 'request applied');

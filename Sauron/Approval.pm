@@ -27,6 +27,7 @@ $VERSION = '1.0';
 	get_user_pending_approvals
 	request_apply_failed
 	approval_levels_changed
+	approval_sync_request
 	user_may_decide
 	approval_serialize
 	approval_deserialize
@@ -311,8 +312,7 @@ sub _record_approval_decision_web {
 			# apply failed: its retry stays with the approvers
 			# who approved it (approval_levels_changed() skips
 			# it too)
-			process_approval_level($request_id, 1)
-			  unless ($mode eq 'retry');
+			approval_sync_request($request_id);
 			return ('error', 'Decision already recorded');
 		}
 		return ('error', ($mode eq 'final' ? 'Level not found' :
@@ -903,18 +903,30 @@ sub approval_levels_changed {
 	}
 	my $ret = 0;
 	foreach my $row (@q) {
-		my $id = $row->[0];
-		next unless (_lock_request($id));
-		# an approved request whose apply failed is only applied
-		# again or closed (_retry_or_close())
-		my $failed = request_apply_failed($id);
-		my $r = ($failed ? 0 : process_approval_level($id, 1));
-		$ret = -1 if ($r < 0 || $failed < 0);
-		# every level approved it now: those who decide apply it
-		_notify_deciders($id) if ($r == 4);
-		_unlock_request($id);
+		$ret = -1 if (approval_sync_request($row->[0]) == -1);
 	}
 	return $ret;
+}
+
+# approval_sync_request(request_id[, nowait]) -> 0, -1 (error) or -2
+# (locked by another session, nowait)
+# Moves a pending request to the level it waits at now and asks its
+# approvers (never applies a change), e.g. after a decision whose move
+# to the next level failed, or after its policy's levels changed.
+sub approval_sync_request {
+	my ($request_id, $nowait) = @_;
+
+	return -1 unless (defined $request_id && $request_id =~ /^\d+\z/ &&
+			  $request_id > 0);
+	return -2 unless (_lock_request($request_id, $nowait));
+	# an approved request whose apply failed is only applied again or
+	# closed (_retry_or_close())
+	my $failed = request_apply_failed($request_id);
+	my $r = ($failed ? 0 : process_approval_level($request_id, 1));
+	# every level approved it now: those who decide apply it
+	_notify_deciders($request_id) if ($r == 4);
+	_unlock_request($request_id);
+	return (($r < 0 || $failed < 0) ? -1 : 0);
 }
 
 # _notify_deciders(request_id)
