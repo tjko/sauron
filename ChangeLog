@@ -23,8 +23,8 @@
 	  (one transaction, e-mails after it), otherwise the request is
 	  caught up by the next decision or the reminder run, which also
 	  completes a recorded rejection. Reminders and the pending lists
-	  go to those who decide on a request now (also to superusers
-	  when no approver is left). Deleting or
+	  go to those who decide on a request now (to superusers when no
+	  approver is left, or the level it waits at has none). Deleting or
 	  changing a policy, rule, level or approver no longer puts the
 	  id into the SQL unchecked, and a zone admin can no longer
 	  change the policies, rules, levels and approvers of another

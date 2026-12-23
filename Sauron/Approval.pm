@@ -645,8 +645,9 @@ sub send_reminder_emails {
 		}
 	}
 
-	# requests no level waits for and no approver decides on (only
-	# superusers), not e-mailed about for $hours ('E' events)
+	# requests no approver decides on (only superusers: no approver
+	# is left, or the level it waits at has none yet), not e-mailed
+	# about for $hours ('E' events)
 	my @rq;
 	if (db_query("SELECT r.id FROM dns_change_requests r " .
 		     "WHERE r.status = 'P' AND NOT EXISTS (SELECT 1 FROM " .
@@ -663,8 +664,7 @@ sub send_reminder_emails {
 		$deciders{$request_id} = [ _request_deciders($request_id) ]
 		  unless ($deciders{$request_id});
 		my ($mode, $lvl, $users) = @{$deciders{$request_id}};
-		next unless ($mode eq 'final' || $mode eq 'retry');
-		next if (@$users);
+		next if ($mode eq 'error' || @$users);
 		$count += _notify_deciders($request_id);
 	}
 
@@ -1035,8 +1035,8 @@ sub _notify_deciders {
 	unless (@to) {
 		# no approver: superusers apply or reject it
 		my @su;
-		write2log("approval: request $request_id approved by every " .
-			  "level, waits for a superuser to apply it");
+		write2log("approval: no approver decides on request " .
+			  "$request_id ($mode), a superuser does");
 		if (db_query("SELECT id FROM users WHERE superuser = true " .
 			     "ORDER BY id", \@su) < 0) {
 			write2log("approval: cannot read the superusers: " .

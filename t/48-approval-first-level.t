@@ -1058,6 +1058,35 @@ subtest 'levels deleted while a request is submitted' => sub {
     db_exec("UPDATE users SET superuser=false WHERE id=$other");
 };
 
+subtest 'a request at a level without approvers' => sub {
+    db_exec("UPDATE users SET superuser=true WHERE id=$other");
+    add_level($level2, 2, $approver);
+    my $req = submit_modify('empty-level');
+    # a level put first, its approvers not added yet
+    db_exec("INSERT INTO approval_levels (id,policy_id,level_order," .
+            "level_type,name) VALUES ($level1,$polid,1,'A','empty')");
+    is(approval_sync_request($req), 0, 'synced');
+    is(level_of($req), 1, 'waits at the empty level');
+    db_exec("UPDATE dns_change_audit_log SET created_at=CURRENT_TIMESTAMP - " .
+            "interval '48 hours' WHERE request_id=$req AND event='E'");
+    my @mailed;
+    {
+        no warnings 'redefine';
+        local *Sauron::Approval::_send_approval_email =
+            sub { push(@mailed, $_[1]) if ($_[0] == $req);
+                  Sauron::Approval::_audit($_[0], undef, 'system', 'E',
+                                           undef, "mail $_[1]");
+                  return 1; };
+        send_reminder_emails(24);
+    }
+    ok((grep { $_ == $other } @mailed), 'a superuser is reminded');
+    ok(!(grep { $_ == $approver } @mailed), 'not the level 2 approver');
+    db_exec("UPDATE dns_change_requests SET status='R' WHERE id=$req");
+    db_exec("UPDATE users SET superuser=false WHERE id=$other");
+    del_level($level1);
+    del_level($level2);
+};
+
 subtest 'a stored rejection is completed by a sync' => sub {
     add_level($level1, 1, $approver);
     my $req = submit_modify('rejected-later');
