@@ -264,6 +264,41 @@ sub _is_policy_admin {
   return 0;
 }
 
+# _may_admin_policy($sql, $id) -> 1 when the current user may change the
+# policy that $sql (selecting its policy id by $id) finds: approval
+# admins (ALEVEL_APPROVAL_ADMIN) and superusers any policy, zone admins
+# only a policy of the selected zone. 0 otherwise, also when the query
+# fails or finds nothing (a crafted id of another zone's level, rule or
+# approver).
+sub _may_admin_policy {
+  my ($sql, $id) = @_;
+  my @q;
+
+  return 0 unless (defined $id && $id =~ /^\d+$/ && $id > 0);
+  if (db_query($sql, \@q, int($id)) < 0) {
+    write2log("approval policy admin check failed: " . db_lasterrormsg());
+    return 0;
+  }
+  return 0 unless (@q > 0 && defined $q[0][0]);
+  return 1 if (check_perms('level', $main::ALEVEL_APPROVAL_ADMIN, 1) == 0);
+  return 0 unless (defined $main::state{zoneid} &&
+                   $q[0][0] == $main::state{zoneid});
+  return (check_perms('zone', 'A', 1) == 0 ? 1 : 0);
+}
+
+my $POLICY_OF_POLICY =
+  "SELECT zone_id FROM approval_policies WHERE id = \$1";
+my $POLICY_OF_RULE =
+  "SELECT p.zone_id FROM approval_rules r JOIN approval_policies p " .
+  "ON p.id = r.policy_id WHERE r.id = \$1";
+my $POLICY_OF_LEVEL =
+  "SELECT p.zone_id FROM approval_levels l JOIN approval_policies p " .
+  "ON p.id = l.policy_id WHERE l.id = \$1";
+my $POLICY_OF_APPROVER =
+  "SELECT p.zone_id FROM approval_level_approvers a " .
+  "JOIN approval_levels l ON l.id = a.level_id " .
+  "JOIN approval_policies p ON p.id = l.policy_id WHERE a.id = \$1";
+
 sub _get_level_name {
   my ($policy_id, $level_order, $cache_ref) = @_;
   my @lvl;
@@ -288,7 +323,8 @@ sub _get_level_name {
 
 sub _format_level_display {
   my ($level_order, $level_name) = @_;
-  my $display = encode_entities(defined $level_order ? "$level_order" : '?');
+  # NULL: the request has no level (its policy has none)
+  my $display = encode_entities(defined $level_order ? "$level_order" : '-');
 
   if (defined $level_name && $level_name ne '') {
     $display .= ' (' . encode_entities($level_name) . ')';
@@ -300,8 +336,7 @@ sub _format_level_display {
 # _is_user_approver_for_request(req_id) - Check if current logged-in user is an approver
 sub _is_user_approver_for_request {
   my ($req_id) = @_;
-  my (@req, @level, @approvers);
-  my ($current_user_id, $policy_id, $current_level, $level_id);
+  my $current_user_id;
   
   return 0 unless (defined $req_id && $req_id > 0);
   return 0 unless (defined $main::state{uid});
@@ -310,22 +345,9 @@ sub _is_user_approver_for_request {
   # Superusers can always approve requests
   return 1 if ($main::state{superuser} eq 'yes');
   
-  # Get request's policy and current level
-  db_query("SELECT policy_id, current_level FROM dns_change_requests WHERE id = \$1",
-           \@req, $req_id);
-  return 0 unless (@req > 0);
-  ($policy_id, $current_level) = @{$req[0]};
-  
-  # Get level_id for current approval level
-  db_query("SELECT id FROM approval_levels WHERE policy_id = \$1 AND level_order = \$2",
-           \@level, $policy_id, $current_level);
-  return 0 unless (@level > 0);
-  $level_id = $level[0][0];
-  
-  # Check if current user is an approver for this level
-  db_query("SELECT user_id FROM approval_level_approvers WHERE level_id = \$1 AND user_id = \$2",
-           \@approvers, $level_id, $current_user_id);
-  return (@approvers > 0 ? 1 : 0);
+  # an approver of the level the request waits at (or of the level that
+  # approved it last, see user_may_decide())
+  return user_may_decide($req_id, $current_user_id, 0);
 }
 
 sub _can_view_request {
@@ -841,7 +863,7 @@ sub _list_pending {
     my $domain = '?';
     my $type_name = '?';
     if (defined $change_data) {
-      my $rec = _deserialize($change_data);
+      my $rec = approval_deserialize($change_data);
       if ($rec && ref($rec) eq 'HASH') {
         $domain = $rec->{domain} || '?';
         my $type = $rec->{type} || 0;
@@ -917,7 +939,7 @@ sub _list_all_requests {
     my $domain = '?';
     my $type_name = '?';
     if (defined $change_data) {
-      my $rec = _deserialize($change_data);
+      my $rec = approval_deserialize($change_data);
       if ($rec && ref($rec) eq 'HASH') {
         $domain = $rec->{domain} || '?';
         my $type = $rec->{type} || 0;
@@ -990,6 +1012,7 @@ sub add_policy {
 
 sub update_policy {
   my ($rec) = @_;
+  return -1 unless (_may_admin_policy($POLICY_OF_POLICY, $rec->{id}));
   my $user = _audit_user();
   return db_exec("UPDATE approval_policies SET " .
                  "name=" . db_encode_str($rec->{name}) . ", " .
@@ -1000,11 +1023,12 @@ sub update_policy {
                  "match_mode=" . db_encode_str($rec->{match_mode}) . ", " .
                  "comment=" . db_encode_str($rec->{comment}) . ", " .
                  "mdate=CURRENT_TIMESTAMP, muser=" . db_encode_str($user) .
-                 " WHERE id=" . $rec->{id});
+                 " WHERE id=" . int($rec->{id}));
 }
 
 sub delete_policy {
   my ($id) = @_;
+  return -1 unless (_may_admin_policy($POLICY_OF_POLICY, $id));
   my $policy_id = int($id);
   my (@q, $res);
 
@@ -1040,7 +1064,7 @@ sub delete_policy {
     return -12 if ($policy_delete_request_count > 0);
   }
 
-  return db_exec("DELETE FROM approval_policies WHERE id = " . $policy_id);
+  return db_exec("DELETE FROM approval_policies WHERE id = " . int($policy_id));
 }
 
 sub get_rule {
@@ -1084,6 +1108,7 @@ sub add_rule {
   $policy_id = int(scalar param('policy_id')) unless ($policy_id > 0);
   $policy_id = int(scalar param('add_rule_policy_id')) unless ($policy_id > 0);
   return -1 unless ($policy_id > 0);
+  return -1 unless (_may_admin_policy($POLICY_OF_POLICY, $policy_id));
 
   my $res = db_exec("INSERT INTO approval_rules " .
                     "(policy_id, record_types, domain_regexp, comment, cuser, muser) " .
@@ -1099,6 +1124,7 @@ sub add_rule {
 
 sub update_rule {
   my ($rec) = @_;
+  return -1 unless (_may_admin_policy($POLICY_OF_RULE, $rec->{id}));
   my $user = _audit_user();
   if (my $err = _rule_regexp_error($rec)) {
     alert1($err);
@@ -1110,12 +1136,13 @@ sub update_rule {
                  "domain_regexp=" . db_encode_str($rec->{domain_regexp}) . ", " .
                  "comment=" . db_encode_str($rec->{comment}) . ", " .
                  "mdate=CURRENT_TIMESTAMP, muser=" . db_encode_str($user) .
-                 " WHERE id=" . $rec->{id});
+                 " WHERE id=" . int($rec->{id}));
 }
 
 sub delete_rule {
   my ($id) = @_;
-  return db_exec("DELETE FROM approval_rules WHERE id = " . $id);
+  return -1 unless (_may_admin_policy($POLICY_OF_RULE, $id));
+  return db_exec("DELETE FROM approval_rules WHERE id = " . int($id));
 }
 
 sub get_level {
@@ -1138,6 +1165,7 @@ sub add_level {
   $policy_id = int(scalar param('policy_id')) unless ($policy_id > 0);
   $policy_id = int(scalar param('add_level_policy_id')) unless ($policy_id > 0);
   return -1 unless ($policy_id > 0);
+  return -1 unless (_may_admin_policy($POLICY_OF_POLICY, $policy_id));
 
   $level_order = 1 unless ($level_order > 0);
 
@@ -1151,24 +1179,41 @@ sub add_level {
                     db_encode_str($rec->{comment}) . "," .
                     db_encode_str($user) . "," .
                     db_encode_str($user) . ") RETURNING id");
-  return ($res < 0 ? -1 : db_lastid());
+  return -1 if ($res < 0);
+  my $id = db_lastid();
+  # waiting requests of the policy may wait at the new level now
+  approval_levels_changed($policy_id);
+  return $id;
 }
 
 sub update_level {
   my ($rec) = @_;
+  return -1 unless (_may_admin_policy($POLICY_OF_LEVEL, $rec->{id}));
   my $user = _audit_user();
-  return db_exec("UPDATE approval_levels SET " .
-                 "level_order=" . $rec->{level_order} . ", " .
+  my @old;
+  db_query("SELECT policy_id FROM approval_levels WHERE id = " .
+           int($rec->{id}), \@old);
+  my $res = db_exec("UPDATE approval_levels SET " .
+                 "level_order=" . int($rec->{level_order}) . ", " .
                  "level_type=" . db_encode_str($rec->{level_type}) . ", " .
                  "name=" . db_encode_str($rec->{name}) . ", " .
                  "comment=" . db_encode_str($rec->{comment}) . ", " .
                  "mdate=CURRENT_TIMESTAMP, muser=" . db_encode_str($user) .
-                 " WHERE id=" . $rec->{id});
+                 " WHERE id=" . int($rec->{id}));
+  # waiting requests follow the new order (or type) of the levels
+  approval_levels_changed($old[0][0]) if ($res >= 0 && @old > 0);
+  return $res;
 }
 
 sub delete_level {
   my ($id) = @_;
-  return db_exec("DELETE FROM approval_levels WHERE id = " . $id);
+  return -1 unless (_may_admin_policy($POLICY_OF_LEVEL, $id));
+  my @q;
+  db_query("SELECT policy_id FROM approval_levels WHERE id = " . int($id), \@q);
+  my $res = db_exec("DELETE FROM approval_levels WHERE id = " . int($id));
+  # waiting requests of the deleted level move on to the next one
+  approval_levels_changed($q[0][0]) if ($res >= 0 && @q > 0);
+  return $res;
 }
 
 sub get_approver {
@@ -1183,18 +1228,21 @@ sub get_approver {
 
 sub add_approver {
   my ($rec) = @_;
+  return -1 unless (_may_admin_policy($POLICY_OF_LEVEL, $rec->{level_id}));
   my $user = _audit_user();
   my $res = db_exec("INSERT INTO approval_level_approvers (level_id, user_id, comment) " .
                     "VALUES (" .
-                    $rec->{level_id} . "," .
-                    $rec->{user_id} . "," .
+                    int($rec->{level_id}) . "," .
+                    int($rec->{user_id}) . "," .
                     db_encode_str($rec->{comment}) . ") RETURNING id");
 
   if ($res >= 0) {
     my $id = db_lastid();
     db_exec("UPDATE approval_level_approvers SET " .
             "mdate=CURRENT_TIMESTAMP, cuser=" . db_encode_str($user) . ", " .
-            "muser=" . db_encode_str($user) . " WHERE id=" . $id);
+            "muser=" . db_encode_str($user) . " WHERE id=" . int($id));
+    # the new approver is asked for the requests waiting at the level
+    _level_approvers_changed($rec->{level_id});
     return $id;
   }
   return -1;
@@ -1202,18 +1250,22 @@ sub add_approver {
 
 sub delete_approver {
   my ($id) = @_;
-  return db_exec("DELETE FROM approval_level_approvers WHERE id = " . $id);
+  return -1 unless (_may_admin_policy($POLICY_OF_APPROVER, $id));
+  my @q;
+  db_query("SELECT level_id FROM approval_level_approvers WHERE id = " .
+           int($id), \@q);
+  my $res = db_exec("DELETE FROM approval_level_approvers WHERE id = " . int($id));
+  # an AND level may approve a waiting request without this approver
+  _level_approvers_changed($q[0][0]) if ($res >= 0 && @q > 0);
+  return $res;
 }
 
-# Helper function to deserialize change_data
-sub _deserialize {
-	my ($text) = @_;
-	return undef unless (defined $text);
-	my $VAR1;
-	# Handle both $VAR1 = {...} format and terse {...} format
-	$text = '$VAR1 = ' . $text unless ($text =~ /^\$VAR1\s*=/);
-	eval $text;
-	return $@ ? undef : $VAR1;
+sub _level_approvers_changed {
+  my ($level_id) = @_;
+  my @q;
+  db_query("SELECT policy_id FROM approval_levels WHERE id = " .
+           int($level_id), \@q);
+  approval_levels_changed($q[0][0]) if (@q > 0);
 }
 
 # Show approval request details
@@ -1246,9 +1298,21 @@ sub _show_request {
     return;
   }
 
+	# the level it waits at, worked out as a decision does (the cached
+	# current_level may be behind): shown, and what the form decides at
+	my $seen_level = ($status eq 'P' ? request_waiting_level($req_id) : 0);
+	if ($seen_level > 0) {
+		my @lo;
+		db_query("SELECT level_order FROM approval_levels WHERE id = \$1",
+			 \@lo, $seen_level);
+		$current_level = $lo[0][0] if (@lo > 0);
+	}
+
 	# Deserialize change_data
-	my $rec = _deserialize($change_data);
-	return unless ($rec && ref($rec) eq 'HASH');
+	my $rec = approval_deserialize($change_data);
+	my $unreadable = !($rec && ref($rec) eq 'HASH');
+	# still show the request, so that it can be rejected
+	$rec = {} if ($unreadable);
 
 	# Get requestor name
 	db_query("SELECT username FROM users WHERE id = \$1", \@usr, $requestor_id);
@@ -1266,6 +1330,8 @@ sub _show_request {
 	my $type_name = $type_names{$rec->{type} || 0} || "Type " . ($rec->{type} || 'unknown');
 
 	print h2('Approval Request Details');
+	alert1('The record data of this request cannot be read. ' .
+	       'Reject it and submit the change again.') if ($unreadable);
 
 	# Approval status drives both colour and an icon prefix in CSS, so the
 	# meaning carries through to operators who can't tell tints apart.
@@ -1312,7 +1378,7 @@ sub _show_request {
 
 	# CNAME target; for a modify also the original one (e.g. alias move).
 	if ($rec->{type} == 4 && defined $rec->{alias_d} && $rec->{alias_d} ne '') {
-		my $orig = _deserialize($original_data);
+		my $orig = approval_deserialize($original_data);
 		my $target = encode_entities($rec->{alias_d});
 		$target = encode_entities($orig->{alias_d}) . ' --&gt; ' . $target
 		  if ($operation eq 'M' && ref($orig) eq 'HASH' &&
@@ -1339,8 +1405,11 @@ sub _show_request {
        "FROM dns_change_approvals t " .
 			 "LEFT JOIN users u ON t.user_id = u.id " .
 			 "WHERE t.request_id = \$1 AND t.level_id = " .
-			 "(SELECT id FROM approval_levels WHERE policy_id = \$2 AND level_order = \$3) " .
-			 "ORDER BY t.decided_at DESC", \@tokens, $req_id, $policy_id, $current_level);
+			 ($seen_level > 0 ? int($seen_level) :
+			  "(SELECT id FROM approval_levels WHERE policy_id = \$2 " .
+			  "AND level_order = \$3 ORDER BY id DESC LIMIT 1)") . " " .
+			 "ORDER BY t.decided_at DESC", \@tokens, $req_id,
+			 ($seen_level > 0 ? () : ($policy_id, $current_level)));
 		
 		if (@tokens > 0) {
 			print h3('Approvals at current level');
@@ -1369,17 +1438,19 @@ sub _show_request {
 	# Display approval buttons only if request is pending AND current user is an approver
 	if ($status eq 'P') {
 		my $apply_failed = request_apply_failed($req_id);
-		if ($apply_failed) {
+		if ($apply_failed > 0) {
 			alert1('The request is approved, but applying the change failed (see the Audit Log).');
 		}
-		if (_is_user_approver_for_request($req_id)) {
+		if ($seen_level >= 0 && _is_user_approver_for_request($req_id)) {
 			print p('<b>Approve</b> tries to apply the change again, ' .
 				'<b>Reject</b> closes the request.')
-			  if ($apply_failed);
+			  if ($apply_failed > 0);
 			print start_form(-method=>'POST', -action=>$selfurl),
 			      hidden(-name=>'menu', -value=>'approvals', -override=>1),
 			      hidden(-name=>'sub', -value=>'approve_action', -override=>1),
 			      hidden(-name=>'req_id', -value=>$req_id, -override=>1),
+			      # the level the decision is for
+			      hidden(-name=>'level_id', -value=>$seen_level, -override=>1),
 			      '<table class="s-form">',
 			      '<tr class="s-form__section">',
 			      '<th class="s-form__heading" colspan="2">Approval Action</th></tr>',
@@ -1473,6 +1544,17 @@ sub _process_approval_action {
 	$user_id = $main::state{uid};
 	return unless ($user_id > 0);
 	
+	# the user's decision was recorded, but moving the request to the
+	# next level failed: move it now (only for those who decided on it)
+	unless (_is_user_approver_for_request($req_id)) {
+		my @mine;
+		approval_sync_request($req_id, 1)
+		  if (db_query("SELECT 1 FROM dns_change_approvals WHERE " .
+			       "request_id = \$1 AND user_id = \$2 AND " .
+			       "decision IS NOT NULL", \@mine, $req_id,
+			       $user_id) >= 0 && @mine > 0);
+	}
+
 	# Check if current user is an approver for this request
 	unless (_is_user_approver_for_request($req_id)) {
 		alert1('Access Denied.');
@@ -1488,7 +1570,11 @@ sub _process_approval_action {
 	write2log("Approval decision by user_id=$user_id for request $req_id: $action");
 
 	# Record the approval decision
-	my ($status, $msg) = record_approval_decision_web($req_id, $user_id, $decision_code, $reason);
+	my $seen_level = param('level_id');
+	$seen_level = '' unless (defined $seen_level);
+	my ($status, $msg) = record_approval_decision_web($req_id, $user_id,
+							  $decision_code, $reason,
+							  $seen_level);
 	
 	# Display result
 	if ($status eq 'ok' || $status eq 'pending' || $status eq 'rejected' || $status eq 'approved') {

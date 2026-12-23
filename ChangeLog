@@ -12,6 +12,54 @@
 	  (--with-Pg) a change that needs approval is refused (it was made
 	  without approval), other changes work as before [svamberg]
 
+	- Approval workflow: a change was applied with no (or not all)
+	  approvals when its policy had levels but no level 1 (levels
+	  numbered from 2, or level 1 deleted), when reading the levels
+	  failed, when an AND level lacked the entry of an approver, or
+	  when levels were renumbered while requests waited. A request now
+	  waits at the first level of its policy, in the current order,
+	  that has not approved it: adding, deleting or renumbering levels
+	  and changing approvers moves waiting requests to that level and
+	  asks its approvers (never applying a change); a level that a
+	  request passed stays passed when its approvers change; an AND
+	  level needs every approver it has, a superuser approval
+	  completes a level; the approvers of the last level (or a
+	  superuser) can apply or reject a request that no level waits
+	  for (they, or the superusers when the level has no approver or
+	  no level is left, are e-mailed when a level change leaves it
+	  so; it is not applied over a host changed since). If applying
+	  an approved change fails, the approvers of the last level at
+	  that time apply it again or close it, also when the levels
+	  change later (superusers when that level is deleted). A failed
+	  read never applies a change: a submission leaves nothing behind
+	  (one transaction, e-mails after it), otherwise the request is
+	  caught up by the next decision or the reminder run, which also
+	  completes a recorded rejection. Reminders and the pending lists
+	  go to those who decide on a request now (to superusers when no
+	  approver is left, or the level it waits at has none). A
+	  decision is refused when the request waits at another level
+	  than the one the approver saw. Deleting or
+	  changing a policy, rule, level or approver no longer puts the
+	  id into the SQL unchecked, and a zone admin can no longer
+	  change the policies, rules, levels and approvers of another
+	  zone with a crafted id (approval admins still can).
+	  sql/approval_workflow.sql and
+	  sql/dbconvert_1.7to1.8 updated (new table
+	  dns_change_passed_levels, dns_change_requests.apply_level_id,
+	  one dns_change_approvals entry per request, level and user);
+	  databases at 1.8 already:
+	  sql/dbconvert_1.8_approval_levels [svamberg]
+
+	- Security: approval request data (the payload of the approval
+	  form, change_data and original_data) was read with eval, and the
+	  form payload was signed with md5(SAURON_KEY|uid|payload) while
+	  SAURON_KEY is empty by default: any user who could edit a host
+	  in a zone with an approval policy could run Perl code in the web
+	  server. The data is now read as plain data only (hashes, arrays,
+	  strings, numbers), and the payload is signed with HMAC-SHA256 and
+	  a random key kept in the settings table ('approval_key', made on
+	  first use) [svamberg]
+
 	- Approval workflow: an approved request whose change could not be
 	  applied stayed pending for ever, as every approver had already
 	  decided. Its page now says that applying failed; Approve tries to
