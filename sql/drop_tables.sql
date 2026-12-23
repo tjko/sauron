@@ -5,6 +5,7 @@
 
 /* tables referencing other tables first, inheritance parents last;
    SERIAL sequences are dropped together with their tables */
+DROP TABLE dns_change_passed_levels;
 DROP TABLE dns_change_audit_log;
 DROP TABLE dns_change_approvals;
 DROP TABLE dns_change_requests;
