@@ -186,9 +186,9 @@ sub submit_change_request {
 		       int($requestor_id) . "," .
 		       db_encode_str($requestor_email) . "," .
 		       db_encode_str($operation) . "," .
-		       # the first level of the policy (not always 1); 0
+		       # the first level of the policy (not always 1); NULL
 		       # when it has none
-		       "'P',(SELECT COALESCE(MIN(level_order), 0) " .
+		       "'P',(SELECT MIN(level_order) " .
 		       "FROM approval_levels WHERE policy_id = " .
 		       ($policy_id > 0 ? int($policy_id) : 'NULL') . ")," .
 		       ($host_id > 0 ? int($host_id) : 'NULL') . "," .
@@ -790,7 +790,7 @@ sub process_approval_level {
 		# the last level passed now, or the level it waited at was
 		# deleted: the approvers of the last level (superusers when
 		# no level is left) decide now (current_level, a cache,
-		# follows; 0 without levels)
+		# follows; NULL without levels)
 		my @last;
 		return _level_error($request_id)
 		  if (db_query("SELECT MAX(l.level_order), " .
@@ -803,16 +803,18 @@ sub process_approval_level {
 		my $cur = $rq[0][1];
 		if (defined $max) {
 			return 0 unless (@$done || !$last[0][1]);
-		} else {
-			# submitted without levels (0), or all deleted now
-			return 0 if (defined $cur && $cur == 0);
-			$max = 0;
+			return _level_error($request_id)
+			  if ((!defined $cur || $cur != $max) &&
+			      db_exec("UPDATE dns_change_requests SET " .
+				      "current_level = " . int($max) .
+				      " WHERE id = " . int($request_id)) < 0);
+			return 4;
 		}
+		# submitted without levels (NULL), or all deleted now
+		return 0 unless (defined $cur);
 		return _level_error($request_id)
-		  if ((!defined $cur || $cur != $max) &&
-		      db_exec("UPDATE dns_change_requests SET current_level = " .
-			      int($max) . " WHERE id = " .
-			      int($request_id)) < 0);
+		  if (db_exec("UPDATE dns_change_requests SET current_level = " .
+			      "NULL WHERE id = " . int($request_id)) < 0);
 		return 4;
 	}
 

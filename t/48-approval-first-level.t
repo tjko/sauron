@@ -922,7 +922,7 @@ subtest 'superusers are asked when no approver is left' => sub {
         ok(Sauron::CGI::Approvals::delete_level($level1) >= 0,
            'the only level deleted');
         ok((grep { $_ == $other } @mailed), 'a superuser is asked');
-        is(level_of($req), 0, 'no level');
+        is(level_of($req), undef, 'no level');
         is(status_of($req), 'P', 'not applied');
         @mailed = ();
         is(approval_sync_request($req), 0, 'synced again');
@@ -952,6 +952,27 @@ subtest 'superusers are asked when no approver is left' => sub {
     db_exec("UPDATE dns_change_requests SET status='R' WHERE id=$req");
     db_exec("UPDATE users SET superuser=false WHERE id=$other");
     del_level($level1);
+};
+
+subtest 'deleting the only level with order 0' => sub {
+    db_exec("UPDATE users SET superuser=true WHERE id=$other");
+    add_level($level1, 0, $approver);
+    my $req = submit_modify('order-0-deleted');
+    is(level_of($req), 0, 'waits at level 0');
+    my @mailed;
+    {
+        no warnings 'redefine';
+        local *Sauron::Approval::_send_approval_email =
+            sub { push(@mailed, $_[1]) if ($_[0] == $req);
+                  mailed_at(@_); return 1; };
+        as_admin();
+        ok(Sauron::CGI::Approvals::delete_level($level1) >= 0,
+           'the only level deleted');
+    }
+    ok((grep { $_ == $other } @mailed), 'a superuser is asked');
+    is(level_of($req), undef, 'no level');
+    db_exec("UPDATE dns_change_requests SET status='R' WHERE id=$req");
+    db_exec("UPDATE users SET superuser=false WHERE id=$other");
 };
 
 subtest 'a stored rejection is completed by a sync' => sub {

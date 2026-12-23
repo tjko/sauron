@@ -323,7 +323,8 @@ sub _get_level_name {
 
 sub _format_level_display {
   my ($level_order, $level_name) = @_;
-  my $display = encode_entities(defined $level_order ? "$level_order" : '?');
+  # NULL: the request has no level (its policy has none)
+  my $display = encode_entities(defined $level_order ? "$level_order" : '-');
 
   if (defined $level_name && $level_name ne '') {
     $display .= ' (' . encode_entities($level_name) . ')';
