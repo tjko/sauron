@@ -1271,13 +1271,6 @@ sub _show_request {
     return;
   }
 
-	# a decision whose move to the next level failed: move it now
-	if ($status eq 'P' && approval_sync_request($req_id, 1) == 0) {
-		db_query("SELECT status, current_level FROM " .
-			 "dns_change_requests WHERE id = \$1", \@req, $req_id);
-		($status, $current_level) = @{$req[0]} if (@req > 0);
-	}
-
 	# Deserialize change_data
 	my $rec = approval_deserialize($change_data);
 	my $unreadable = !($rec && ref($rec) eq 'HASH');
