@@ -77,6 +77,12 @@ like(rule_err(domain_regexp => '^(www'), qr/^Invalid domain regexp/,
      'invalid domain regexp');
 like(rule_err(record_types => 'HOST, re:(A'), qr/^Invalid record types regexp 're:\(A'/,
      'invalid record types regexp');
+like(rule_err(domain_regexp => '^\\p{IsAlnm}'), qr/^Invalid domain regexp/,
+     'domain regexp failing only when matched (unknown property)');
+like(rule_err(domain_regexp => '(?R)'), qr/^Invalid domain regexp/,
+     'domain regexp failing only when matched (recursion)');
+like(rule_err(record_types => 're:\\p{InFoo}'), qr/^Invalid record types regexp/,
+     'record types regexp failing only when matched');
 
 # the Pg backend (no db_lastid()): a request is not submitted half
 {

@@ -1080,19 +1080,23 @@ sub get_rule {
 
 # _rule_regexp_error(rec) -> message or ''
 # An approval rule with an invalid regexp would need approval for every
-# change (check_approval_needed()): refuse to save it.
+# change (check_approval_needed()): refuse to save it. Some patterns
+# compile and fail only when matched ((?R), an unknown \p{...}), so the
+# regexp is also matched as check_approval_needed() does (a sample name;
+# an error reached only by other names is not found).
 sub _rule_regexp_error {
   my ($rec) = @_;
   my $re = $rec->{domain_regexp};
   return "Invalid domain regexp" .
          ($@ =~ /^(.*?) at /s ? ": $1" : '')
-    if (defined $re && $re ne '' && !eval { qr/$re/; 1 });
+    if (defined $re && $re ne '' &&
+        !eval { my $m = ('www.example.com' =~ /$re/i); 1 });
   foreach my $t (split(/\s*,\s*/, $rec->{record_types} // '')) {
-    next unless ($t =~ /^re:(.*)$/i);
+    next unless ($t =~ /^re:(.+)$/i);
     my $tre = $1;
     return "Invalid record types regexp '$t'" .
            ($@ =~ /^(.*?) at /s ? ": $1" : '')
-      unless (eval { qr/$tre/; 1 });
+      unless (eval { my $m = ('HOST' =~ /$tre/i); 1 });
   }
   return '';
 }
