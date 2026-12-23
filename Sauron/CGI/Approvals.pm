@@ -1401,7 +1401,8 @@ sub _show_request {
 		if ($apply_failed > 0) {
 			alert1('The request is approved, but applying the change failed (see the Audit Log).');
 		}
-		if (_is_user_approver_for_request($req_id)) {
+		my $seen_level = request_waiting_level($req_id);
+		if ($seen_level >= 0 && _is_user_approver_for_request($req_id)) {
 			print p('<b>Approve</b> tries to apply the change again, ' .
 				'<b>Reject</b> closes the request.')
 			  if ($apply_failed > 0);
@@ -1409,6 +1410,8 @@ sub _show_request {
 			      hidden(-name=>'menu', -value=>'approvals', -override=>1),
 			      hidden(-name=>'sub', -value=>'approve_action', -override=>1),
 			      hidden(-name=>'req_id', -value=>$req_id, -override=>1),
+			      # the level the decision is for
+			      hidden(-name=>'level_id', -value=>$seen_level, -override=>1),
 			      '<table class="s-form">',
 			      '<tr class="s-form__section">',
 			      '<th class="s-form__heading" colspan="2">Approval Action</th></tr>',
@@ -1528,7 +1531,11 @@ sub _process_approval_action {
 	write2log("Approval decision by user_id=$user_id for request $req_id: $action");
 
 	# Record the approval decision
-	my ($status, $msg) = record_approval_decision_web($req_id, $user_id, $decision_code, $reason);
+	my $seen_level = param('level_id');
+	$seen_level = '' unless (defined $seen_level);
+	my ($status, $msg) = record_approval_decision_web($req_id, $user_id,
+							  $decision_code, $reason,
+							  $seen_level);
 	
 	# Display result
 	if ($status eq 'ok' || $status eq 'pending' || $status eq 'rejected' || $status eq 'approved') {

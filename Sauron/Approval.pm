@@ -28,6 +28,7 @@ $VERSION = '1.0';
 	request_apply_failed
 	approval_levels_changed
 	approval_sync_request
+	request_waiting_level
 	user_may_decide
 	approval_serialize
 	approval_deserialize
@@ -265,12 +266,16 @@ sub record_decision {
 }
 
 
-# record_approval_decision_web(request_id, user_id, decision, reason) -> (status, message)
+# record_approval_decision_web(request_id, user_id, decision, reason
+#                              [, level_id]) -> (status, message)
 # Web-based approval without tokens - user must be logged in and authorized
 # Decisions on a request are taken one at a time (the lock of
 # apply_change()), so a decision racing an apply sees the new status.
+# level_id: the level the request waited at when the user saw it
+# (request_waiting_level()); the decision is refused when it waits at
+# another one now, so that one review does not decide at two levels.
 sub record_approval_decision_web {
-	my ($request_id, $user_id, $decision, $reason) = @_;
+	my ($request_id, $user_id, $decision, $reason, $seen_level) = @_;
 	my @res;
 
 	return ('error', 'Invalid request ID')
@@ -279,13 +284,13 @@ sub record_approval_decision_web {
 	return ('error', 'Request is busy, try again')
 	  unless (_lock_request($request_id, 1));
 	@res = _record_approval_decision_web($request_id, $user_id, $decision,
-					     $reason);
+					     $reason, $seen_level);
 	_unlock_request($request_id);
 	return @res;
 }
 
 sub _record_approval_decision_web {
-	my ($request_id, $user_id, $decision, $reason) = @_;
+	my ($request_id, $user_id, $decision, $reason, $seen_level) = @_;
 	my (@rq, @tok, @user_info);
 
 	return ('error', 'Invalid decision') unless ($decision =~ /^[AR]$/);
@@ -307,6 +312,15 @@ sub _record_approval_decision_web {
 	my ($mode, $lvl, $deciders) = _request_deciders($request_id);
 	return ('error', 'Cannot read the approval levels, try again')
 	  if ($mode eq 'error');
+	if (defined $seen_level && $seen_level ne '') {
+		return ('error', 'Invalid level') unless ($seen_level =~ /^\d+\z/);
+		if ($seen_level != ($lvl ? $lvl->{id} : 0)) {
+			# e.g. moving it on after the user's decision failed
+			approval_sync_request($request_id);
+			return ('error', 'The request has changed since you ' .
+				'opened it. Check it again.');
+		}
+	}
 	my $is_approver = grep { $_ == $user_id } @$deciders;
 	my $may = ($is_superuser || $is_approver);
 	unless ($may) {
@@ -949,6 +963,15 @@ sub _request_deciders {
 		       "WHERE a.level_id = $level ORDER BY a.user_id",
 		       \@ap, $request_id) < 0);
 	return (($failed ? 'retry' : 'final'), undef, [map { $_->[0] } @ap]);
+}
+
+# request_waiting_level(request_id) -> level id, 0 (no level waits:
+# every level approved it, or applying it failed) or -1 (error)
+sub request_waiting_level {
+	my ($request_id) = @_;
+	my ($mode, $lvl) = _request_deciders($request_id);
+	return -1 if ($mode eq 'error');
+	return ($lvl ? $lvl->{id} : 0);
 }
 
 # user_may_decide(request_id, user_id, superuser) -> 1/0

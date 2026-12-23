@@ -1126,6 +1126,38 @@ subtest 'a stored rejection survives deleting its level' => sub {
     del_level($level2);
 };
 
+subtest 'a decision is for the level the user saw' => sub {
+    add_level($level1, 1, $approver, $approver2);
+    db_exec("UPDATE approval_levels SET level_type='O' WHERE id=$level1");
+    add_level($level2, 2, $approver);
+    my $req = submit_modify('seen-level');
+    is(request_waiting_level($req), $level1, 'waits at level 1');
+    as_user($approver);
+    # the decision is recorded, then moving on fails
+    ($fail_query, $fail_skip) = (qr/ORDER BY level_order, id/, 2);
+    my ($st, $msg) = record_approval_decision_web($req, $approver, 'A', 'ok',
+                                                  $level1);
+    $fail_query = undef;
+    is($st, 'error', 'moving on failed');
+    # "try again" with the same page
+    ($st, $msg) = record_approval_decision_web($req, $approver, 'A', 'again',
+                                               $level1);
+    is($st, 'error', 'not taken for level 2');
+    like($msg, qr/changed since/, 'the user is told');
+    is(level_of($req), 2, 'moved on to level 2');
+    is(field("SELECT count(*) FROM dns_change_approvals WHERE request_id=$req " .
+             "AND level_id=$level2 AND decision IS NOT NULL"), 0,
+       'no decision at level 2');
+    is(status_of($req), 'P', 'not applied');
+    ($st, $msg) = record_approval_decision_web($req, $approver, 'A', 'l2',
+                                               $level2);
+    is($st, 'ok', 'decided at level 2 seen as such') or diag($msg);
+    is(info_of(), 'seen-level', 'change applied');
+    db_exec("UPDATE approval_levels SET level_type='A' WHERE id=$level1");
+    del_level($level2);
+    del_level($level1);
+};
+
 subtest 'deduplication of entries keeps a rejection' => sub {
     my @sql = grep { /^DELETE FROM dns_change_approvals a USING/ }
               do { open(my $f, '<', 'sql/dbconvert_1.8_approval_levels')
