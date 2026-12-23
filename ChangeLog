@@ -13,20 +13,27 @@
 	  level needs every approver it has, a superuser approval
 	  completes a level; the approvers of the last level (or a
 	  superuser) can apply or reject a request that no level waits
-	  for (they are e-mailed when a level change leaves it so; it is
-	  not applied over a host changed since). A failed read never
-	  applies a change: a submission leaves nothing behind (one
-	  transaction, e-mails after it), otherwise the request is caught
-	  up by the next decision or reminder run. Reminders and the
-	  pending lists only go to the current approvers. Deleting or
+	  for (they, or the superusers when the level has no approver or
+	  no level is left, are e-mailed when a level change leaves it
+	  so; it is not applied over a host changed since). If applying
+	  an approved change fails, the approvers of the last level at
+	  that time apply it again or close it, also when the levels
+	  change later (superusers when that level is deleted). A failed
+	  read never applies a change: a submission leaves nothing behind
+	  (one transaction, e-mails after it), otherwise the request is
+	  caught up by the next decision, a view of the request or the
+	  reminder run, which also completes a recorded rejection.
+	  Reminders and the pending lists only go to those who decide on
+	  a request now. Deleting or
 	  changing a policy, rule, level or approver no longer puts the
 	  id into the SQL unchecked, and a zone admin can no longer
 	  change the policies, rules, levels and approvers of another
 	  zone with a crafted id (approval admins still can).
 	  sql/approval_workflow.sql and
 	  sql/dbconvert_1.7to1.8 updated (new table
-	  dns_change_passed_levels, one dns_change_approvals entry per
-	  request, level and user); databases at 1.8 already:
+	  dns_change_passed_levels, dns_change_requests.apply_level_id,
+	  one dns_change_approvals entry per request, level and user);
+	  databases at 1.8 already:
 	  sql/dbconvert_1.8_approval_levels [svamberg]
 
 	- Security: approval request data (the payload of the approval

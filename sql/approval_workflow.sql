@@ -81,6 +81,9 @@ CREATE TABLE dns_change_requests (
        operation       CHAR(1) NOT NULL CHECK(operation ~ '^[AMD]$'), /* A=add, M=modify, D=delete */
        status          CHAR(1) DEFAULT 'P' CHECK(status ~ '^[PARC]$'), /* P/A/R/C */
        current_level   INT4 DEFAULT 1,
+       /* the last level when the change was applied: its approvers apply
+          it again (or close it) if applying failed; NULL: superusers */
+       apply_level_id  INT4,
        host_id         INT4,
        change_data     TEXT NOT NULL,
        original_data   TEXT,
@@ -92,7 +95,9 @@ CREATE TABLE dns_change_requests (
        CONSTRAINT dns_change_requests_policy_fk
            FOREIGN KEY (policy_id) REFERENCES approval_policies(id),
        CONSTRAINT dns_change_requests_requestor_fk
-           FOREIGN KEY (requestor_id) REFERENCES users(id) ON DELETE CASCADE
+           FOREIGN KEY (requestor_id) REFERENCES users(id) ON DELETE CASCADE,
+       CONSTRAINT dns_change_requests_apply_level_fk
+           FOREIGN KEY (apply_level_id) REFERENCES approval_levels(id) ON DELETE SET NULL
 ) INHERITS(pokemon);
 
 CREATE INDEX dns_change_requests_zone_index ON dns_change_requests(zone_id);

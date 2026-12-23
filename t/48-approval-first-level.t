@@ -138,6 +138,13 @@ sub as_user {
 sub as_admin { %state = (uid => $other, user => 'level-admin',
                          superuser => 'yes'); }
 
+# what _send_approval_email() saves after sending
+sub mailed_at {
+    my ($req, $uid) = @_;
+    db_exec("UPDATE dns_change_approvals SET email_sent=CURRENT_TIMESTAMP " .
+            "WHERE request_id=$req AND user_id=$uid");
+}
+
 sub del_level {
     my ($id) = @_;
     db_exec("DELETE FROM approval_level_approvers WHERE level_id=$id");
@@ -471,7 +478,7 @@ subtest 'a level change that completes a level asks who decides' => sub {
     {
         no warnings 'redefine';
         local *Sauron::Approval::_send_approval_email =
-            sub { push(@mailed, $_[1]); return 1; };
+            sub { push(@mailed, $_[1]); mailed_at(@_); return 1; };
         as_admin();
         my $apid = field("SELECT id FROM approval_level_approvers " .
                          "WHERE level_id=$level1 AND user_id=$approver2");
@@ -483,7 +490,7 @@ subtest 'a level change that completes a level asks who decides' => sub {
     {
         no warnings 'redefine';
         local *Sauron::Approval::_send_approval_email =
-            sub { push(@mailed, $_[1]); return 1; };
+            sub { push(@mailed, $_[1]); mailed_at(@_); return 1; };
         send_reminder_emails(24);
     }
     is_deeply(\@mailed, [], '... once') or diag("@mailed");
@@ -806,7 +813,7 @@ subtest 'a decision whose move on failed is caught up' => sub {
 };
 
 subtest 'the migration gives a failed apply to the level that approved it' => sub {
-    my ($sql) = grep { /^INSERT INTO dns_change_passed_levels .*'X'/ }
+    my ($sql) = grep { /^UPDATE dns_change_requests r SET apply_level_id/ }
                 do { open(my $f, '<', 'sql/dbconvert_1.8_approval_levels')
                        or die; <$f> };
     ok($sql, 'migration statement found');
@@ -817,28 +824,163 @@ subtest 'the migration gives a failed apply to the level that approved it' => su
     db_exec("UPDATE dns_change_approvals SET decision='A' WHERE request_id=$req");
     db_exec("INSERT INTO dns_change_approvals (request_id,level_id,user_id," .
             "decision) VALUES ($req,$level2,$approver2,'A')");
-    db_exec("UPDATE dns_change_requests SET current_level=2 WHERE id=$req");
+    db_exec("UPDATE dns_change_requests SET current_level=2, " .
+            "apply_level_id=NULL WHERE id=$req");
     db_exec("INSERT INTO dns_change_audit_log (request_id,user_name,event," .
             "message) VALUES ($req,'system','X','failed')");
-    db_exec("DELETE FROM dns_change_passed_levels WHERE request_id=$req");
-    db_exec("INSERT INTO dns_change_passed_levels (request_id,level_id) " .
-            "VALUES ($req,$level1)");
     ok(db_exec($sql) >= 0, 'migration runs');
     ok(request_apply_failed($req), 'apply failed');
     ok(user_may_decide($req, $approver2, 0), 'level 2 approver may retry');
     ok(!user_may_decide($req, $approver, 0), 'level 1 approver may not');
     # a level that never approved it (added after a failed apply)
-    db_exec("DELETE FROM dns_change_passed_levels WHERE request_id=$req");
+    db_exec("UPDATE dns_change_requests SET apply_level_id=NULL WHERE id=$req");
     db_exec("UPDATE dns_change_approvals SET decision=NULL " .
             "WHERE request_id=$req AND level_id=$level2");
     ok(db_exec($sql) >= 0, 'migration runs again');
-    is(field("SELECT count(*) FROM dns_change_passed_levels " .
-             "WHERE request_id=$req"), 0, 'no level marked passed');
+    is(field("SELECT apply_level_id FROM dns_change_requests WHERE id=$req"),
+       undef, 'no level gets the retry');
     ok(!user_may_decide($req, $approver2, 0),
        'a level without approval may not retry');
+    ok(!user_may_decide($req, $approver, 0), 'nor an earlier one');
     db_exec("UPDATE dns_change_requests SET status='R' WHERE id=$req");
     del_level($level2);
     del_level($level1);
+};
+
+subtest 'deleting the level that applies a failed change again' => sub {
+    add_level($level1, 1, $approver);
+    add_level($level2, 2, $approver2);
+    my $req = submit_modify('retry-deleted');
+    as_user($approver);
+    record_approval_decision_web($req, $approver, 'A', 'ok');
+    {
+        no warnings 'redefine';
+        local *Sauron::Approval::update_host = sub { return -99; };
+        as_user($approver2);
+        record_approval_decision_web($req, $approver2, 'A', 'ok');
+    }
+    ok(request_apply_failed($req), 'apply failed');
+    ok(user_may_decide($req, $approver2, 0), 'level 2 approver may retry');
+    as_admin();
+    ok(Sauron::CGI::Approvals::delete_level($level2) >= 0, 'level 2 deleted');
+    ok(!user_may_decide($req, $approver, 0),
+       'level 1 approver does not get the retry');
+    ok(!user_may_decide($req, $approver2, 0), 'nor the deleted level');
+    ok(user_may_decide($req, $other, 1), 'a superuser may');
+    db_exec("UPDATE dns_change_requests SET status='R' WHERE id=$req");
+    del_level($level1);
+};
+
+subtest 'reminders and pending lists follow who decides' => sub {
+    add_level($level1, 1, $approver, $approver2);
+    db_exec("UPDATE approval_levels SET level_type='O' WHERE id=$level1");
+    add_level($level2, 2, $other2);
+    my $req = submit_modify('reminded');
+    as_user($approver);
+    record_approval_decision_web($req, $approver, 'A', 'ok');
+    {
+        no warnings 'redefine';
+        local *Sauron::Approval::update_host = sub { return -99; };
+        as_user($other2);
+        record_approval_decision_web($req, $other2, 'A', 'ok');
+    }
+    ok(request_apply_failed($req), 'apply failed');
+    # level 2 is put first: the cached current_level stays 2
+    db_exec("UPDATE approval_levels SET level_order=0 WHERE id=$level2");
+    db_exec("UPDATE dns_change_approvals SET email_sent=CURRENT_TIMESTAMP - " .
+            "interval '48 hours' WHERE request_id=$req");
+    my @mailed;
+    {
+        no warnings 'redefine';
+        local *Sauron::Approval::_send_approval_email =
+            sub { push(@mailed, $_[1]) if ($_[0] == $req);
+                  mailed_at(@_); return 1; };
+        send_reminder_emails(24);
+    }
+    is_deeply(\@mailed, [$other2], 'the retry approver is reminded only');
+    ok((grep { $_->[0] == $req } get_user_pending_approvals($other2)),
+       'pending for the retry approver');
+    ok(!(grep { $_->[0] == $req } get_user_pending_approvals($approver2)),
+       'not for an undecided approver of level 1');
+    db_exec("UPDATE dns_change_requests SET status='R' WHERE id=$req");
+    db_exec("UPDATE approval_levels SET level_type='A' WHERE id=$level1");
+    del_level($level2);
+    del_level($level1);
+};
+
+subtest 'superusers are asked when no approver is left' => sub {
+    db_exec("UPDATE users SET superuser=true WHERE id=$other");
+    add_level($level1, 1, $approver);
+    my $req = submit_modify('no-level-left');
+    my @mailed;
+    {
+        no warnings 'redefine';
+        local *Sauron::Approval::_send_approval_email =
+            sub { push(@mailed, $_[1]) if ($_[0] == $req);
+                  mailed_at(@_); return 1; };
+        as_admin();
+        ok(Sauron::CGI::Approvals::delete_level($level1) >= 0,
+           'the only level deleted');
+        ok((grep { $_ == $other } @mailed), 'a superuser is asked');
+        is(level_of($req), 0, 'no level');
+        is(status_of($req), 'P', 'not applied');
+        @mailed = ();
+        is(approval_sync_request($req), 0, 'synced again');
+        is_deeply(\@mailed, [], 'asked once');
+    }
+    db_exec("UPDATE dns_change_requests SET status='R' WHERE id=$req");
+
+    # the last level passed, its approver gone
+    add_level($level1, 1, $approver);
+    add_level($level2, 2, $approver2);
+    $req = submit_modify('no-approver-left');
+    as_user($approver);
+    record_approval_decision_web($req, $approver, 'A', 'ok');
+    db_exec("DELETE FROM approval_level_approvers WHERE level_id=$level1");
+    @mailed = ();
+    {
+        no warnings 'redefine';
+        local *Sauron::Approval::_send_approval_email =
+            sub { push(@mailed, $_[1]) if ($_[0] == $req);
+                  mailed_at(@_); return 1; };
+        as_admin();
+        ok(Sauron::CGI::Approvals::delete_level($level2) >= 0,
+           'level 2 deleted');
+    }
+    ok((grep { $_ == $other } @mailed), 'a superuser is asked');
+    is(status_of($req), 'P', 'not applied');
+    db_exec("UPDATE dns_change_requests SET status='R' WHERE id=$req");
+    db_exec("UPDATE users SET superuser=false WHERE id=$other");
+    del_level($level1);
+};
+
+subtest 'a stored rejection is completed by a sync' => sub {
+    add_level($level1, 1, $approver);
+    my $req = submit_modify('rejected-later');
+    db_exec("UPDATE dns_change_approvals SET decision='R', reason='no' " .
+            "WHERE request_id=$req AND user_id=$approver");
+    is(approval_sync_request($req), 0, 'synced');
+    is(status_of($req), 'R', 'request rejected');
+    del_level($level1);
+};
+
+subtest 'deduplication of entries keeps a rejection' => sub {
+    my @sql = grep { /^DELETE FROM dns_change_approvals a USING/ }
+              do { open(my $f, '<', 'sql/dbconvert_1.8_approval_levels')
+                     or die; <$f> };
+    is(scalar(@sql), 3, 'deduplication statements found');
+    # a copy without the unique index, in front of the table
+    db_exec("CREATE TEMP TABLE dns_change_approvals " .
+            "(LIKE public.dns_change_approvals)");
+    db_exec("INSERT INTO dns_change_approvals (id,request_id,level_id," .
+            "user_id,decision) VALUES (1,1,1,1,'A'),(2,1,1,1,'R')," .
+            "(3,1,1,1,NULL),(4,2,1,1,NULL),(5,2,1,1,'A'),(6,3,1,1,NULL)," .
+            "(7,3,1,1,NULL)");
+    ok(db_exec($_) >= 0, 'runs') for (@sql);
+    is(field("SELECT string_agg(id || ':' || COALESCE(decision,'-'), ',' " .
+             "ORDER BY id) FROM dns_change_approvals"),
+       '2:R,5:A,6:-', 'rejection, decision, oldest kept');
+    db_exec("DROP TABLE pg_temp.dns_change_approvals");
 };
 
 subtest 'a policy without levels applies the change at once' => sub {

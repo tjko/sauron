@@ -186,8 +186,9 @@ sub submit_change_request {
 		       int($requestor_id) . "," .
 		       db_encode_str($requestor_email) . "," .
 		       db_encode_str($operation) . "," .
-		       # the first level of the policy (not always 1)
-		       "'P',(SELECT COALESCE(MIN(level_order), 1) " .
+		       # the first level of the policy (not always 1); 0
+		       # when it has none
+		       "'P',(SELECT COALESCE(MIN(level_order), 0) " .
 		       "FROM approval_levels WHERE policy_id = " .
 		       ($policy_id > 0 ? int($policy_id) : 'NULL') . ")," .
 		       ($host_id > 0 ? int($host_id) : 'NULL') . "," .
@@ -320,16 +321,9 @@ sub _record_approval_decision_web {
 	}
 
 	# a rejection was recorded, but rejecting the request failed: do it
-	my @rj;
-	return ('error', 'Cannot read the decisions, try again')
-	  if (db_query("SELECT a.user_id, a.reason, u.username " .
-		       "FROM dns_change_approvals a LEFT JOIN users u " .
-		       "ON u.id = a.user_id WHERE a.request_id = \$1 " .
-		       "AND a.decision = 'R' ORDER BY a.id LIMIT 1",
-		       \@rj, $request_id) < 0);
-	return _reject_request($request_id, $rj[0][1], $rj[0][0],
-			       (defined $rj[0][2] ? $rj[0][2] : ''))
-	  if (@rj > 0);
+	my ($rj, $rjerr) = _stored_rejection($request_id);
+	return ('error', 'Cannot read the decisions, try again') if ($rjerr);
+	return _reject_request($request_id, @$rj) if ($rj);
 
 
 	# Applying the approved change failed: Approve tries again, Reject
@@ -617,20 +611,24 @@ sub send_reminder_emails {
 	# (also when that failed before, e.g. on a database error)
 	approval_sync_pending();
 
-	# entries of the level the request waits at (current_level), not
-	# of a later one (e.g. after its levels were renumbered), of users
-	# who are its approvers still
-	db_query("SELECT DISTINCT t.request_id, t.user_id " .
-		 "FROM dns_change_approvals t, dns_change_requests r, approval_levels l, " .
-		 "approval_level_approvers p " .
-		 "WHERE t.request_id = r.id AND r.status = 'P' AND t.decision IS NULL AND " .
-		 "l.id = t.level_id AND l.level_order = r.current_level AND " .
-		 "p.level_id = t.level_id AND p.user_id = t.user_id AND " .
-		 "(t.email_sent IS NULL OR t.email_sent < (CURRENT_TIMESTAMP - (\$1 || ' hours')::interval))",
-		 \@q, $hours);
+	# users not e-mailed about a request for $hours who decide on it
+	# now (as user_may_decide(): the level it waits at, or the last
+	# level, or the level that applies it again) and have not decided
+	# at the level it waits at
+	return 0
+	  if (db_query("SELECT t.request_id, t.user_id " .
+		       "FROM dns_change_approvals t, dns_change_requests r " .
+		       "WHERE t.request_id = r.id AND r.status = 'P' " .
+		       "GROUP BY t.request_id, t.user_id HAVING " .
+		       "MAX(t.email_sent) IS NULL OR MAX(t.email_sent) < " .
+		       "(CURRENT_TIMESTAMP - (\$1 || ' hours')::interval) " .
+		       "ORDER BY t.request_id, t.user_id", \@q, $hours) < 0);
 
+	my %deciders;
 	for $i (0..$#q) {
 		my ($request_id, $user_id) = @{$q[$i]};
+		next unless (_user_owes_decision($request_id, $user_id,
+						 \%deciders));
 		if (_send_approval_email($request_id, $user_id)) {
 			$count++;
 		}
@@ -655,15 +653,16 @@ sub get_zone_pending_requests {
 sub get_user_pending_approvals {
 	my ($user_id) = @_;
 	my @q;
-	db_query("SELECT t.request_id, r.zone_id, r.operation, r.cdate " .
-		 "FROM dns_change_approvals t, dns_change_requests r, approval_levels l, " .
+	my %deciders;
+	# requests of the policies the user approves at a level of; those
+	# the user decides on now (see send_reminder_emails())
+	db_query("SELECT DISTINCT r.id, r.zone_id, r.operation, r.cdate " .
+		 "FROM dns_change_requests r, approval_levels l, " .
 		 "approval_level_approvers p " .
-		 "WHERE t.user_id = \$1 AND t.decision IS NULL AND t.request_id = r.id " .
-		 "AND r.status = 'P' AND l.id = t.level_id " .
-		 "AND l.level_order = r.current_level " .
-		 "AND p.level_id = t.level_id AND p.user_id = t.user_id " .
-		 "ORDER BY r.cdate", \@q, $user_id);
-	return @q;
+		 "WHERE r.status = 'P' AND l.policy_id = r.policy_id " .
+		 "AND p.level_id = l.id AND p.user_id = \$1 " .
+		 "ORDER BY r.cdate, r.id", \@q, $user_id);
+	return grep { _user_owes_decision($_->[0], $user_id, \%deciders) } @q;
 }
 
 
@@ -775,11 +774,23 @@ sub process_approval_level {
 	}
 
 	unless ($lvl) {
-		return (apply_change($request_id, $check_host) ? 2 : 3)
-		  unless ($no_apply);
+		unless ($no_apply) {
+			# if applying fails, the approvers of the last level
+			# (now) apply it again or close it, also when the
+			# levels change later (none: superusers)
+			return _level_error($request_id)
+			  if (db_exec("UPDATE dns_change_requests SET " .
+				      "apply_level_id = (SELECT l.id FROM " .
+				      "approval_levels l WHERE l.policy_id = " .
+				      "dns_change_requests.policy_id ORDER BY " .
+				      "l.level_order DESC, l.id DESC LIMIT 1) " .
+				      "WHERE id = " . int($request_id)) < 0);
+			return (apply_change($request_id, $check_host) ? 2 : 3);
+		}
 		# the last level passed now, or the level it waited at was
-		# deleted: the approvers of the last level decide now
-		# (current_level, a cache, follows)
+		# deleted: the approvers of the last level (superusers when
+		# no level is left) decide now (current_level, a cache,
+		# follows; 0 without levels)
 		my @last;
 		return _level_error($request_id)
 		  if (db_query("SELECT MAX(l.level_order), " .
@@ -788,12 +799,19 @@ sub process_approval_level {
 			       "dns_change_requests r WHERE r.id = \$1 AND " .
 			       "l.policy_id = r.policy_id", \@last,
 			       $request_id) < 0);
-		return (@$done ? 4 : 0)
-		  unless (@last > 0 && defined $last[0][0] &&
-			  (@$done || !$last[0][1]));
+		my $max = (@last > 0 ? $last[0][0] : undef);
+		my $cur = $rq[0][1];
+		if (defined $max) {
+			return 0 unless (@$done || !$last[0][1]);
+		} else {
+			# submitted without levels (0), or all deleted now
+			return 0 if (defined $cur && $cur == 0);
+			$max = 0;
+		}
 		return _level_error($request_id)
-		  if (db_exec("UPDATE dns_change_requests SET current_level = " .
-			      int($last[0][0]) . " WHERE id = " .
+		  if ((!defined $cur || $cur != $max) &&
+		      db_exec("UPDATE dns_change_requests SET current_level = " .
+			      int($max) . " WHERE id = " .
 			      int($request_id)) < 0);
 		return 4;
 	}
@@ -840,10 +858,9 @@ sub _level_passed {
 # _request_deciders(request_id) -> (mode, level, [user ids])
 # Who decides on a pending request now (a superuser always may):
 #  'retry': applying the approved change failed; the approvers of the
-#           level that passed last (dns_change_passed_levels; for a
-#           request without one, the level at current_level if it
-#           approved the request, else only a superuser), also
-#           when the levels were renumbered or added since
+#           last level when it was applied (apply_level_id), also when
+#           the levels were renumbered or added since; none (only a
+#           superuser) when that level was deleted
 #  'final': every level approved it, the change is not applied; the
 #           approvers of the last level of the policy
 #  'level': the approvers of the level it waits at
@@ -857,19 +874,13 @@ sub _request_deciders {
 	my ($lvl, $err) = ($failed ? (undef, 0) : _request_level($request_id));
 	return ('error', undef, []) if ($err < 0);
 	return ('level', $lvl, $lvl->{approvers}) if ($lvl);
-	my $last = "(SELECT l.id FROM approval_levels l, " .
-	  "dns_change_requests r WHERE r.id = \$1 AND " .
-	  "l.policy_id = r.policy_id ";
 	my $level = ($failed ?
-		     "COALESCE((SELECT l.id FROM dns_change_passed_levels p, " .
-		     "approval_levels l WHERE p.request_id = \$1 AND " .
-		     "l.id = p.level_id ORDER BY p.passed_at DESC, " .
-		     "l.level_order DESC, l.id DESC LIMIT 1), " . $last .
-		     "AND l.level_order = r.current_level AND EXISTS " .
-		     "(SELECT 1 FROM dns_change_approvals d WHERE " .
-		     "d.request_id = r.id AND d.level_id = l.id AND " .
-		     "d.decision = 'A') ORDER BY l.id DESC LIMIT 1))" :
-		     $last . "ORDER BY l.level_order DESC, l.id DESC LIMIT 1)");
+		     "(SELECT apply_level_id FROM dns_change_requests " .
+		     "WHERE id = \$1)" :
+		     "(SELECT l.id FROM approval_levels l, " .
+		     "dns_change_requests r WHERE r.id = \$1 AND " .
+		     "l.policy_id = r.policy_id " .
+		     "ORDER BY l.level_order DESC, l.id DESC LIMIT 1)");
 	return ('error', undef, [])
 	  if (db_query("SELECT a.user_id FROM approval_level_approvers a " .
 		       "WHERE a.level_id = $level ORDER BY a.user_id",
@@ -922,6 +933,14 @@ sub approval_sync_request {
 	return -1 unless (defined $request_id && $request_id =~ /^\d+\z/ &&
 			  $request_id > 0);
 	return -2 unless (_lock_request($request_id, $nowait));
+	# a rejection was recorded, but rejecting the request failed
+	my ($rj, $rjerr) = _stored_rejection($request_id);
+	if ($rjerr || $rj) {
+		my ($st) = ($rj ? _reject_request($request_id, @$rj) :
+			    ('error'));
+		_unlock_request($request_id);
+		return ($st eq 'rejected' ? 0 : -1);
+	}
 	# an approved request whose apply failed is only applied again or
 	# closed (_retry_or_close())
 	my $failed = request_apply_failed($request_id);
@@ -937,9 +956,64 @@ sub approval_sync_request {
 sub _notify_deciders {
 	my ($request_id) = @_;
 	my ($mode, $lvl, $deciders) = _request_deciders($request_id);
-	_send_approval_email($request_id, $_) for (@$deciders);
-	write2log("approval: request $request_id approved by every level, " .
-		  "waits for a superuser to apply it") unless (@$deciders);
+	if ($mode eq 'error') {
+		write2log("approval: cannot read who decides on request " .
+			  "$request_id: " . db_lasterrormsg());
+		return;
+	}
+	my @to = @$deciders;
+	unless (@to) {
+		# no approver: superusers apply or reject it
+		my @su;
+		write2log("approval: request $request_id approved by every " .
+			  "level, waits for a superuser to apply it");
+		if (db_query("SELECT id FROM users WHERE superuser = true " .
+			     "ORDER BY id", \@su) < 0) {
+			write2log("approval: cannot read the superusers: " .
+				  db_lasterrormsg());
+			return;
+		}
+		@to = map { $_->[0] } @su;
+	}
+	_send_approval_email($request_id, $_) for (@to);
+}
+
+# _stored_rejection(request_id) -> ([reason, user_id, user_name], err)
+# The first rejection recorded for the request, undef without one; err
+# 1 when the query failed.
+sub _stored_rejection {
+	my ($request_id) = @_;
+	my @rj;
+	return (undef, 1)
+	  if (db_query("SELECT a.reason, a.user_id, u.username " .
+		       "FROM dns_change_approvals a LEFT JOIN users u " .
+		       "ON u.id = a.user_id WHERE a.request_id = \$1 " .
+		       "AND a.decision = 'R' ORDER BY a.id LIMIT 1",
+		       \@rj, $request_id) < 0);
+	return (undef, 0) unless (@rj > 0);
+	return ([$rj[0][0], $rj[0][1], (defined $rj[0][2] ? $rj[0][2] : '')],
+		0);
+}
+
+# _user_owes_decision(request_id, user_id, cache) -> 1/0
+# 1 when the user decides on the request now (_request_deciders()) and
+# has not decided at the level it waits at. cache: a hash for the
+# deciders of each request.
+sub _user_owes_decision {
+	my ($request_id, $user_id, $cache) = @_;
+	my @q;
+
+	$cache->{$request_id} = [ _request_deciders($request_id) ]
+	  unless ($cache->{$request_id});
+	my ($mode, $lvl, $deciders) = @{$cache->{$request_id}};
+	return 0 if ($mode eq 'error');
+	return 0 unless (grep { $_ == $user_id } @$deciders);
+	return 1 unless ($mode eq 'level');
+	return 0 if (db_query("SELECT 1 FROM dns_change_approvals WHERE " .
+			      "request_id = \$1 AND level_id = \$2 AND " .
+			      "user_id = \$3 AND decision IS NOT NULL",
+			      \@q, $request_id, $lvl->{id}, $user_id) < 0);
+	return (@q > 0 ? 0 : 1);
 }
 
 # approval_sync_pending() -> 0/-1
@@ -1152,7 +1226,7 @@ sub _send_approval_email {
 		 "Note: You must be logged in to the Sauron system to make a decision.\n"));
 
 	db_exec("UPDATE dns_change_approvals SET email_sent = CURRENT_TIMESTAMP " .
-		"WHERE request_id = " . $request_id . " AND user_id = " . $user_id . " AND decision IS NULL");
+		"WHERE request_id = " . int($request_id) . " AND user_id = " . int($user_id));
 
 	_audit($request_id, undef, 'system', 'E', undef, "Email sent to $email");
 	return 1;
