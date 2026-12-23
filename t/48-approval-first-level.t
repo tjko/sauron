@@ -975,6 +975,89 @@ subtest 'deleting the only level with order 0' => sub {
     db_exec("UPDATE users SET superuser=false WHERE id=$other");
 };
 
+subtest 'those who decide on a request no level waits for are asked' => sub {
+    db_exec("UPDATE users SET superuser=true WHERE id=$other");
+    add_level($level1, 1, $approver);
+    add_level($level2, 2, $approver2, $other2);    # AND
+    my $req = submit_modify('final-asked');
+    as_user($approver);
+    record_approval_decision_web($req, $approver, 'A', 'ok');
+    as_user($approver2);
+    record_approval_decision_web($req, $approver2, 'A', 'ok');
+    my @mailed;
+    no warnings 'redefine';
+    local *Sauron::Approval::_send_approval_email =
+        sub { push(@mailed, $_[1]) if ($_[0] == $req);
+              mailed_at(@_);
+              Sauron::Approval::_audit($_[0], undef, 'system', 'E',
+                                       undef, "mail $_[1]");
+              return 1; };
+    as_admin();
+    my $apid = field("SELECT id FROM approval_level_approvers " .
+                     "WHERE level_id=$level2 AND user_id=$other2");
+    Sauron::CGI::Approvals::delete_approver($apid);
+    is(status_of($req), 'P', 'every level approved, not applied');
+    is_deeply(\@mailed, [$approver2], 'the last level is asked');
+
+    # level 1 is the last level now
+    @mailed = ();
+    renumber($level1, 3);
+    is(level_of($req), 3, 'current level follows');
+    is_deeply(\@mailed, [$approver], 'the new last level is asked');
+    ok(user_may_decide($req, $approver, 0), 'and decides');
+
+    # an approver added to the last level
+    @mailed = ();
+    ok(Sauron::CGI::Approvals::add_approver({ level_id => $level1,
+                                              user_id => $other2 }) > 0,
+       'approver added');
+    is_deeply(\@mailed, [$other2], 'the added approver is asked');
+    db_exec("UPDATE dns_change_approvals SET email_sent=CURRENT_TIMESTAMP - " .
+            "interval '48 hours' WHERE request_id=$req");
+    db_exec("UPDATE dns_change_audit_log SET created_at=CURRENT_TIMESTAMP - " .
+            "interval '48 hours' WHERE request_id=$req AND event='E'");
+    @mailed = ();
+    send_reminder_emails(24);
+    is_deeply([sort @mailed], [sort($approver, $other2)],
+              'the approvers of the last level are reminded');
+
+    # no approver left: superusers, reminded every $hours
+    db_exec("DELETE FROM approval_level_approvers WHERE level_id=$level1");
+    db_exec("UPDATE dns_change_audit_log SET created_at=CURRENT_TIMESTAMP - " .
+            "interval '48 hours' WHERE request_id=$req AND event='E'");
+    @mailed = ();
+    send_reminder_emails(24);
+    ok((grep { $_ == $other } @mailed), 'a superuser is reminded');
+    @mailed = ();
+    send_reminder_emails(24);
+    is_deeply(\@mailed, [], 'not again within the hours');
+    db_exec("UPDATE dns_change_requests SET status='R' WHERE id=$req");
+    db_exec("UPDATE users SET superuser=false WHERE id=$other");
+    del_level($level1);
+    del_level($level2);
+};
+
+subtest 'levels deleted while a request is submitted' => sub {
+    db_exec("UPDATE users SET superuser=true WHERE id=$other");
+    add_level($level1, 1, $approver);
+    my @mailed;
+    my $req;
+    {
+        no warnings 'redefine';
+        my $real = \&Sauron::Approval::_request_level;
+        local *Sauron::Approval::_request_level =
+            sub { del_level($level1); return $real->(@_); };
+        local *Sauron::Approval::_send_approval_email =
+            sub { push(@mailed, $_[1]); return 1; };
+        $req = submit_modify('deleted-at-submit');
+    }
+    ok($req, 'request saved');
+    is(status_of($req), 'P', 'not applied');
+    ok((grep { $_ == $other } @mailed), 'a superuser is asked');
+    db_exec("UPDATE dns_change_requests SET status='R' WHERE id=$req");
+    db_exec("UPDATE users SET superuser=false WHERE id=$other");
+};
+
 subtest 'a stored rejection is completed by a sync' => sub {
     add_level($level1, 1, $approver);
     my $req = submit_modify('rejected-later');

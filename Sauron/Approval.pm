@@ -36,6 +36,15 @@ $VERSION = '1.0';
 
 # pg_advisory_lock() key space of apply_change() (key 2: request id)
 use constant APPLY_LOCK_KEY => 0x5341;
+
+# the id of the last level of the request's policy (\$1: request id)
+use constant LAST_LEVEL_SQL =>
+  "(SELECT l.id FROM approval_levels l, dns_change_requests r " .
+  "WHERE r.id = \$1::int4 AND l.policy_id = r.policy_id " .
+  "ORDER BY l.level_order DESC, l.id DESC LIMIT 1)";
+# the level whose approvers apply a failed change again
+use constant APPLY_LEVEL_SQL =>
+  "(SELECT apply_level_id FROM dns_change_requests WHERE id = \$1::int4)";
 # hosts columns of get_host() written back by update_host(); compared by
 # _host_changed_since_submission(), as some changes leave mdate as it is
 # (expire-hosts, template/group deletion, delete_host() of another host).
@@ -224,6 +233,8 @@ sub submit_change_request {
 		return undef;
 	}
 	_send_approval_email($request_id, $_) for (@mail);
+	# its levels were deleted meanwhile: those who decide apply it
+	_notify_deciders($request_id) if ($r == 4);
 
 	# no level (to wait at): apply the change now, unless a level was
 	# added meanwhile (read again under the lock); a failure leaves an
@@ -634,6 +645,29 @@ sub send_reminder_emails {
 		}
 	}
 
+	# requests no level waits for and no approver decides on (only
+	# superusers), not e-mailed about for $hours ('E' events)
+	my @rq;
+	if (db_query("SELECT r.id FROM dns_change_requests r " .
+		     "WHERE r.status = 'P' AND NOT EXISTS (SELECT 1 FROM " .
+		     "dns_change_audit_log e WHERE e.request_id = r.id AND " .
+		     "e.event = 'E' AND e.created_at >= (CURRENT_TIMESTAMP - " .
+		     "(\$1 || ' hours')::interval)) ORDER BY r.id",
+		     \@rq, $hours) < 0) {
+		write2log("approval: cannot read the pending requests: " .
+			  db_lasterrormsg());
+		return $count;
+	}
+	foreach my $row (@rq) {
+		my $request_id = $row->[0];
+		$deciders{$request_id} = [ _request_deciders($request_id) ]
+		  unless ($deciders{$request_id});
+		my ($mode, $lvl, $users) = @{$deciders{$request_id}};
+		next unless ($mode eq 'final' || $mode eq 'retry');
+		next if (@$users);
+		$count += _notify_deciders($request_id);
+	}
+
 	return $count;
 }
 
@@ -802,13 +836,25 @@ sub process_approval_level {
 		my $max = (@last > 0 ? $last[0][0] : undef);
 		my $cur = $rq[0][1];
 		if (defined $max) {
-			return 0 unless (@$done || !$last[0][1]);
+			# now, or the last level is another one now
+			my $now = (@$done || !defined $cur || $cur != $max);
 			return _level_error($request_id)
 			  if ((!defined $cur || $cur != $max) &&
 			      db_exec("UPDATE dns_change_requests SET " .
 				      "current_level = " . int($max) .
 				      " WHERE id = " . int($request_id)) < 0);
-			return 4;
+			# an entry for each approver of the last level (the
+			# reminders); one added since is asked
+			my $new = _decider_entries($request_id,
+						   LAST_LEVEL_SQL);
+			return _level_error($request_id) unless ($new);
+			return 4 if ($now);
+			if ($mail) {
+				push(@$mail, @$new);
+			} else {
+				_send_approval_email($request_id, $_) for (@$new);
+			}
+			return 0;
 		}
 		# submitted without levels (NULL), or all deleted now
 		return 0 unless (defined $cur);
@@ -847,6 +893,27 @@ sub process_approval_level {
 	return 1;
 }
 
+# _decider_entries(request_id, level_sql) -> [user ids] or undef (error)
+# Makes an entry for each approver of the level (level_sql, see
+# LAST_LEVEL_SQL) who has none: those who decide on a request no level
+# waits for get reminders as well. Returns the users with a new entry.
+sub _decider_entries {
+	my ($request_id, $level_sql) = @_;
+	my @new;
+
+	if (db_query("INSERT INTO dns_change_approvals " .
+		     "(request_id, level_id, user_id) SELECT \$1::int4, " .
+		     "p.level_id, p.user_id FROM approval_level_approvers p " .
+		     "WHERE p.level_id = $level_sql ON CONFLICT " .
+		     "(request_id, level_id, user_id) DO NOTHING " .
+		     "RETURNING user_id", \@new, $request_id) < 0) {
+		write2log("approval: cannot make the entries of request " .
+			  "$request_id: " . db_lasterrormsg());
+		return undef;
+	}
+	return [ map { $_->[0] } @new ];
+}
+
 # _level_passed(request_id, level_id) -> 0/-1
 # Records that the request passed the level.
 sub _level_passed {
@@ -876,13 +943,7 @@ sub _request_deciders {
 	my ($lvl, $err) = ($failed ? (undef, 0) : _request_level($request_id));
 	return ('error', undef, []) if ($err < 0);
 	return ('level', $lvl, $lvl->{approvers}) if ($lvl);
-	my $level = ($failed ?
-		     "(SELECT apply_level_id FROM dns_change_requests " .
-		     "WHERE id = \$1)" :
-		     "(SELECT l.id FROM approval_levels l, " .
-		     "dns_change_requests r WHERE r.id = \$1 AND " .
-		     "l.policy_id = r.policy_id " .
-		     "ORDER BY l.level_order DESC, l.id DESC LIMIT 1)");
+	my $level = ($failed ? APPLY_LEVEL_SQL : LAST_LEVEL_SQL);
 	return ('error', undef, [])
 	  if (db_query("SELECT a.user_id FROM approval_level_approvers a " .
 		       "WHERE a.level_id = $level ORDER BY a.user_id",
@@ -947,6 +1008,13 @@ sub approval_sync_request {
 	# closed (_retry_or_close())
 	my $failed = request_apply_failed($request_id);
 	my $r = ($failed ? 0 : process_approval_level($request_id, 1));
+	if ($failed > 0) {
+		# an entry for each approver who applies it again (the
+		# reminders); one added since is asked
+		my $new = _decider_entries($request_id, APPLY_LEVEL_SQL);
+		$r = -1 unless ($new);
+		_send_approval_email($request_id, $_) for (@{$new || []});
+	}
 	# every level approved it now: those who decide apply it
 	_notify_deciders($request_id) if ($r == 4);
 	_unlock_request($request_id);
@@ -973,11 +1041,15 @@ sub _notify_deciders {
 			     "ORDER BY id", \@su) < 0) {
 			write2log("approval: cannot read the superusers: " .
 				  db_lasterrormsg());
-			return;
+			return 0;
 		}
 		@to = map { $_->[0] } @su;
 	}
-	_send_approval_email($request_id, $_) for (@to);
+	my $n = 0;
+	foreach my $user_id (@to) {
+		$n++ if (_send_approval_email($request_id, $user_id));
+	}
+	return $n;
 }
 
 # _stored_rejection(request_id) -> ([reason, user_id, user_name], err)
