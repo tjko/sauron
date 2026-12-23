@@ -551,6 +551,14 @@ subtest 'the migration marks only levels that were passed' => sub {
     ok(db_exec($sql) >= 0, 'migration runs again');
     is(field("SELECT count(*) FROM dns_change_passed_levels " .
              "WHERE request_id=$req"), 2, 'an approved AND level is passed');
+    # an approver added to the AND level after the request went on
+    db_exec("INSERT INTO approval_level_approvers (level_id,user_id) " .
+            "VALUES ($level1,$other2)");
+    db_exec("DELETE FROM dns_change_passed_levels WHERE request_id=$req");
+    ok(db_exec($sql) >= 0, 'migration runs again');
+    is(field("SELECT count(*) FROM dns_change_passed_levels " .
+             "WHERE request_id=$req AND level_id=$level1"), 1,
+       'an AND level every entry of which approved is passed');
     db_exec("UPDATE dns_change_requests SET status='R' WHERE id=$req");
     del_level($level1);
     del_level($level2);
@@ -1095,6 +1103,27 @@ subtest 'a stored rejection is completed by a sync' => sub {
     is(approval_sync_request($req), 0, 'synced');
     is(status_of($req), 'R', 'request rejected');
     del_level($level1);
+};
+
+subtest 'a stored rejection survives deleting its level' => sub {
+    add_level($level1, 1, $approver);
+    add_level($level2, 2, $approver2);
+    my $req = submit_modify('rejected-deleted');
+    as_user($approver);
+    {
+        no warnings 'redefine';
+        local *Sauron::Approval::_reject_request =
+            sub { return ('error', 'Request is busy, try again'); };
+        record_approval_decision_web($req, $approver, 'R', 'no');
+    }
+    is(status_of($req), 'P', 'rejecting failed');
+    as_admin();
+    ok(Sauron::CGI::Approvals::delete_level($level1) >= 0, 'level deleted');
+    is(status_of($req), 'R', 'request rejected all the same');
+    as_user($approver2);
+    my ($st) = record_approval_decision_web($req, $approver2, 'A', 'ok');
+    isnt($st, 'ok', 'cannot be approved');
+    del_level($level2);
 };
 
 subtest 'deduplication of entries keeps a rejection' => sub {

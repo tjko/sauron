@@ -1054,7 +1054,8 @@ sub _notify_deciders {
 
 # _stored_rejection(request_id) -> ([reason, user_id, user_name], err)
 # The first rejection recorded for the request, undef without one; err
-# 1 when the query failed.
+# 1 when the query failed. Its 'R' audit event counts too: deleting the
+# level or the user deletes the entry, not the event.
 sub _stored_rejection {
 	my ($request_id) = @_;
 	my @rj;
@@ -1063,6 +1064,12 @@ sub _stored_rejection {
 		       "FROM dns_change_approvals a LEFT JOIN users u " .
 		       "ON u.id = a.user_id WHERE a.request_id = \$1 " .
 		       "AND a.decision = 'R' ORDER BY a.id LIMIT 1",
+		       \@rj, $request_id) < 0);
+	return (undef, 1)
+	  if (!@rj &&
+	      db_query("SELECT message, user_id, user_name " .
+		       "FROM dns_change_audit_log WHERE request_id = \$1 " .
+		       "AND event = 'R' ORDER BY id LIMIT 1",
 		       \@rj, $request_id) < 0);
 	return (undef, 0) unless (@rj > 0);
 	return ([$rj[0][0], $rj[0][1], (defined $rj[0][2] ? $rj[0][2] : '')],
