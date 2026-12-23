@@ -202,7 +202,7 @@ subtest 'a failed query of the next level does not apply the change' => sub {
     as_user($approver);
     # the levels are read before the decision is recorded (twice), then
     # fail when the request should move on
-    ($fail_query, $fail_skip) = (qr/ORDER BY level_order, id/, 2);
+    ($fail_query, $fail_skip) = (qr/ORDER BY level_order, id/, 3);
     my ($st, $msg) = record_approval_decision_web($req, $approver, 'A', 'ok');
     $fail_query = undef;
     is($st, 'error', 'decision not completed');
@@ -232,7 +232,7 @@ subtest 'the reminders ask the approvers a failure left out' => sub {
     add_level($level2, 2, $approver2);
     my $req = submit_modify('reminded');
     as_user($approver);
-    ($fail_query, $fail_skip) = (qr/ORDER BY level_order, id/, 2);
+    ($fail_query, $fail_skip) = (qr/ORDER BY level_order, id/, 3);
     record_approval_decision_web($req, $approver, 'A', 'ok');
     $fail_query = undef;
     send_reminder_emails(24);
@@ -406,7 +406,7 @@ subtest 'the approver of the last level finishes an unapplied request' => sub {
     my $req = submit_modify('final');
     as_user($approver);
     # the decision is recorded, then moving on fails
-    ($fail_query, $fail_skip) = (qr/ORDER BY level_order, id/, 2);
+    ($fail_query, $fail_skip) = (qr/ORDER BY level_order, id/, 3);
     my ($st, $msg) = record_approval_decision_web($req, $approver, 'A', 'ok');
     $fail_query = undef;
     is($st, 'error', 'not applied');
@@ -803,7 +803,7 @@ subtest 'a decision whose move on failed is caught up' => sub {
     my $req = submit_modify('caught-up');
     as_user($approver);
     # the decision is recorded, then moving on fails
-    ($fail_query, $fail_skip) = (qr/ORDER BY level_order, id/, 2);
+    ($fail_query, $fail_skip) = (qr/ORDER BY level_order, id/, 3);
     my ($st, $msg) = record_approval_decision_web($req, $approver, 'A', 'ok');
     $fail_query = undef;
     is($st, 'error', 'moving on failed');
@@ -1134,7 +1134,7 @@ subtest 'a decision is for the level the user saw' => sub {
     is(request_waiting_level($req), $level1, 'waits at level 1');
     as_user($approver);
     # the decision is recorded, then moving on fails
-    ($fail_query, $fail_skip) = (qr/ORDER BY level_order, id/, 2);
+    ($fail_query, $fail_skip) = (qr/ORDER BY level_order, id/, 3);
     my ($st, $msg) = record_approval_decision_web($req, $approver, 'A', 'ok',
                                                   $level1);
     $fail_query = undef;
@@ -1153,6 +1153,33 @@ subtest 'a decision is for the level the user saw' => sub {
                                                $level2);
     is($st, 'ok', 'decided at level 2 seen as such') or diag($msg);
     is(info_of(), 'seen-level', 'change applied');
+    db_exec("UPDATE approval_levels SET level_type='A' WHERE id=$level1");
+    del_level($level2);
+    del_level($level1);
+};
+
+subtest 'the request page shows the level the form decides at' => sub {
+    add_level($level1, 1, $approver, $approver2);
+    db_exec("UPDATE approval_levels SET level_type='O' WHERE id=$level1");
+    add_level($level2, 2, $approver);
+    my $req = submit_modify('page-level');
+    as_user($approver);
+    ($fail_query, $fail_skip) = (qr/ORDER BY level_order, id/, 3);
+    record_approval_decision_web($req, $approver, 'A', 'ok', $level1);
+    $fail_query = undef;
+    is(level_of($req), 1, 'cached level is behind');
+    %state = (uid => $approver, superuser => 'yes', zoneid => $zoneid);
+    my $html = '';
+    {
+        open(my $fh, '>', \$html) or die;
+        my $old = select($fh);
+        Sauron::CGI::Approvals::_show_request($req, $zoneid, 'sauron.cgi');
+        select($old);
+        close($fh);
+    }
+    like($html, qr/name="level_id" value="$level2"/, 'form decides at level 2');
+    like($html, qr/Current Level:<\/td><td>2\b/, 'page shows level 2');
+    db_exec("UPDATE dns_change_requests SET status='R' WHERE id=$req");
     db_exec("UPDATE approval_levels SET level_type='A' WHERE id=$level1");
     del_level($level2);
     del_level($level1);

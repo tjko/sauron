@@ -1271,6 +1271,16 @@ sub _show_request {
     return;
   }
 
+	# the level it waits at, worked out as a decision does (the cached
+	# current_level may be behind): shown, and what the form decides at
+	my $seen_level = ($status eq 'P' ? request_waiting_level($req_id) : 0);
+	if ($seen_level > 0) {
+		my @lo;
+		db_query("SELECT level_order FROM approval_levels WHERE id = \$1",
+			 \@lo, $seen_level);
+		$current_level = $lo[0][0] if (@lo > 0);
+	}
+
 	# Deserialize change_data
 	my $rec = approval_deserialize($change_data);
 	my $unreadable = !($rec && ref($rec) eq 'HASH');
@@ -1368,8 +1378,11 @@ sub _show_request {
        "FROM dns_change_approvals t " .
 			 "LEFT JOIN users u ON t.user_id = u.id " .
 			 "WHERE t.request_id = \$1 AND t.level_id = " .
-			 "(SELECT id FROM approval_levels WHERE policy_id = \$2 AND level_order = \$3) " .
-			 "ORDER BY t.decided_at DESC", \@tokens, $req_id, $policy_id, $current_level);
+			 ($seen_level > 0 ? int($seen_level) :
+			  "(SELECT id FROM approval_levels WHERE policy_id = \$2 " .
+			  "AND level_order = \$3 ORDER BY id DESC LIMIT 1)") . " " .
+			 "ORDER BY t.decided_at DESC", \@tokens, $req_id,
+			 ($seen_level > 0 ? () : ($policy_id, $current_level)));
 		
 		if (@tokens > 0) {
 			print h3('Approvals at current level');
@@ -1401,7 +1414,6 @@ sub _show_request {
 		if ($apply_failed > 0) {
 			alert1('The request is approved, but applying the change failed (see the Audit Log).');
 		}
-		my $seen_level = request_waiting_level($req_id);
 		if ($seen_level >= 0 && _is_user_approver_for_request($req_id)) {
 			print p('<b>Approve</b> tries to apply the change again, ' .
 				'<b>Reject</b> closes the request.')

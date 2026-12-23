@@ -378,8 +378,16 @@ sub _record_approval_decision_web {
 
 	# the approvers of that level asked, current_level up to date
 	# (also when moving the request on failed before; never applies)
+	my $r = process_approval_level($request_id, 1);
 	return ('error', 'Cannot read the approval levels, try again')
-	  if (process_approval_level($request_id, 1) < 0);
+	  if ($r < 0);
+	# its levels changed meanwhile (an edit committed before its sync
+	# got the lock): not a decision at another level
+	if ($r == 4 || request_waiting_level($request_id) != $level_id) {
+		_notify_deciders($request_id) if ($r == 4);
+		return ('error', 'The request has changed since you opened ' .
+			'it. Check it again.');
+	}
 
 	# the entry of this user at the level (one per user and level)
 	return ('error', 'Failed to create approval record')
