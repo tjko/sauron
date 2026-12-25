@@ -400,6 +400,13 @@ if ($opt_method ne 'del') {
 				 ${$cidr1hash{$ind1}{ipv4}}[0], $opt_policy =~ /[a-z]/ ?
 				 $policy{$opt_policy} : $cidr1hash{$ind1}{policy});
       $tmp2 = lc(substr($tmp1, 0, 1));
+      # A failed query aborts the transaction: stop even without --stop,
+      # nothing done so far can be committed.
+      if ($tmp1 eq 'S:Database error') {
+	  db_rollback();
+	  fatal("Database error while creating an IPv6 address for " .
+		"$cidr1hash{$ind1}{name}$entire");
+      }
       if (is_ip($tmp1)) {
 	  # Add the address.
 	  $sql = "insert into a_entries (host, ip) values " .

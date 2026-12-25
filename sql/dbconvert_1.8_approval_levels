@@ -1,0 +1,60 @@
+/* Sauron database 1.8 (development versions): approval levels
+   (0.9.0 beta) */
+
+/* For databases converted to 1.8 (dbconvert_1.7to1.8 or createtables)
+   before these statements were added to sql/dbconvert_1.7to1.8 and
+   sql/approval_workflow.sql. Run once; running again does no harm. Run as
+   the owner of all tables (see README.upgrade), e.g.:
+
+	./runsql sql/dbconvert_1.8_approval_levels
+*/
+
+/* abort unless current user owns all existing tables */
+SELECT CASE
+       WHEN NOT EXISTS (SELECT 1 FROM pg_tables
+                         WHERE schemaname = 'public' AND tablename = 'zones')
+       THEN CAST('dbconvert_1.8_approval_levels: table public.zones not found in database ' ||
+                 current_database() AS INT4)::TEXT
+       WHEN EXISTS (SELECT 1 FROM pg_tables
+                     WHERE schemaname = 'public' AND tableowner <> current_user)
+       THEN CAST('dbconvert_1.8_approval_levels must be run as the owner of all tables, not as ' ||
+                 current_user || ' (table owners: ' ||
+                 (SELECT string_agg(DISTINCT tableowner, ', ') FROM pg_tables
+                   WHERE schemaname = 'public') || ')' AS INT4)::TEXT
+       ELSE 'ok'
+       END AS owner_check;
+
+/* levels a request passed: they stay passed when their approvers change
+   (or an approver is deleted) */
+CREATE TABLE IF NOT EXISTS dns_change_passed_levels (
+       request_id    INT4 NOT NULL,
+       level_id      INT4 NOT NULL,
+       passed_at     TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+
+       CONSTRAINT dns_change_passed_levels_pkey
+           PRIMARY KEY (request_id, level_id),
+       CONSTRAINT dns_change_passed_levels_request_fk
+           FOREIGN KEY (request_id) REFERENCES dns_change_requests(id) ON DELETE CASCADE,
+       CONSTRAINT dns_change_passed_levels_level_fk
+           FOREIGN KEY (level_id) REFERENCES approval_levels(id) ON DELETE CASCADE
+);
+/* passed levels of waiting requests: a level before the one the request
+   waits at, without a rejection, that a superuser (or a user who is no
+   approver of it, i.e. was one or a superuser) approved, or an OR level
+   one of its approvers approved, or an AND level every entry of which
+   (as the old code asked) or every approver it has now approved */
+INSERT INTO dns_change_passed_levels (request_id, level_id) SELECT r.id, l.id FROM dns_change_requests r, approval_levels l WHERE r.status = 'P' AND l.policy_id = r.policy_id AND l.level_order < r.current_level AND NOT EXISTS (SELECT 1 FROM dns_change_approvals a WHERE a.request_id = r.id AND a.level_id = l.id AND a.decision = 'R') AND (EXISTS (SELECT 1 FROM dns_change_approvals a LEFT JOIN users u ON u.id = a.user_id WHERE a.request_id = r.id AND a.level_id = l.id AND a.decision = 'A' AND (u.superuser OR NOT EXISTS (SELECT 1 FROM approval_level_approvers p WHERE p.level_id = l.id AND p.user_id = a.user_id))) OR (l.level_type = 'O' AND EXISTS (SELECT 1 FROM approval_level_approvers p, dns_change_approvals a WHERE p.level_id = l.id AND a.request_id = r.id AND a.level_id = l.id AND a.user_id = p.user_id AND a.decision = 'A')) OR (l.level_type = 'A' AND EXISTS (SELECT 1 FROM dns_change_approvals a WHERE a.request_id = r.id AND a.level_id = l.id AND a.decision = 'A') AND NOT EXISTS (SELECT 1 FROM dns_change_approvals a WHERE a.request_id = r.id AND a.level_id = l.id AND a.decision IS NULL)) OR (l.level_type = 'A' AND EXISTS (SELECT 1 FROM approval_level_approvers p WHERE p.level_id = l.id) AND NOT EXISTS (SELECT 1 FROM approval_level_approvers p WHERE p.level_id = l.id AND NOT EXISTS (SELECT 1 FROM dns_change_approvals a WHERE a.request_id = r.id AND a.level_id = l.id AND a.user_id = p.user_id AND a.decision = 'A')))) ON CONFLICT DO NOTHING;
+/* the level whose approvers apply a change again (or close the request)
+   when applying it failed: the last level then; for a request whose
+   apply failed already (last event 'X'), the level at current_level if
+   it approved the request, else superusers only (NULL) */
+ALTER TABLE dns_change_requests ADD COLUMN IF NOT EXISTS apply_level_id INT4 REFERENCES approval_levels(id) ON DELETE SET NULL;
+UPDATE dns_change_requests r SET apply_level_id = (SELECT l.id FROM approval_levels l WHERE l.policy_id = r.policy_id AND l.level_order = r.current_level AND EXISTS (SELECT 1 FROM dns_change_approvals a WHERE a.request_id = r.id AND a.level_id = l.id AND a.decision = 'A') ORDER BY l.id DESC LIMIT 1) WHERE r.status = 'P' AND r.apply_level_id IS NULL AND (SELECT e.event FROM dns_change_audit_log e WHERE e.request_id = r.id AND e.event <> 'E' AND NOT (e.event = 'A' AND e.message LIKE 'Apply again:%') ORDER BY e.id DESC LIMIT 1) = 'X';
+/* one entry per request, level and user (keep a rejection, else the
+   decided one, else the oldest) */
+DELETE FROM dns_change_approvals a USING dns_change_approvals b WHERE a.request_id = b.request_id AND a.level_id = b.level_id AND a.user_id = b.user_id AND a.id <> b.id AND b.decision = 'R' AND a.decision IS DISTINCT FROM 'R';
+DELETE FROM dns_change_approvals a USING dns_change_approvals b WHERE a.request_id = b.request_id AND a.level_id = b.level_id AND a.user_id = b.user_id AND a.id <> b.id AND a.decision IS NULL AND (b.decision IS NOT NULL OR a.id > b.id);
+DELETE FROM dns_change_approvals a USING dns_change_approvals b WHERE a.request_id = b.request_id AND a.level_id = b.level_id AND a.user_id = b.user_id AND a.id > b.id;
+CREATE UNIQUE INDEX IF NOT EXISTS dns_change_approvals_unique ON dns_change_approvals(request_id, level_id, user_id);
+
+/* eof */

@@ -42,6 +42,11 @@ $DB_PASSWORD = "bar";
 # $SAURON_MAILER_ARGS = '-t'; 
 # $SAURON_MAIL_FROM = 'postmaster@somedomain'; 
 
+# approval workflow configuration
+# $SAURON_BASE_URL = 'https://sauron.example.com';
+# $SAURON_APPROVAL_REMINDER_HOURS = 24;
+# $ALEVEL_APPROVAL_ADMIN = 5;
+
 # set to enable ping command in web interface
 # $SAURON_PING_PROG = '/bin/ping';
 # $SAURON_PING_ARGS = '-c5';  
@@ -65,6 +70,17 @@ $DB_PASSWORD = "bar";
 # $SAURON_DHCP_CHK_PROG = '/usr/sbin/dhcpd';
 # $SAURON_DHCP_CHK_ARGS = '-q -t -cf';
 
+# set to enable KEA configuration validation from sauron (--kea/--kea6)
+# $SAURON_KEA4_CHK_PROG = '/usr/sbin/kea-dhcp4';
+# $SAURON_KEA4_CHK_ARGS = '-t';
+# $SAURON_KEA6_CHK_PROG = '/usr/sbin/kea-dhcp6';
+# $SAURON_KEA6_CHK_ARGS = '-t';
+# $SAURON_KEA_D2_CHK_PROG = '/usr/sbin/kea-dhcp-ddns';
+# $SAURON_KEA_D2_CHK_ARGS = '-t';
+# directory of KEA hook libraries used in generated KEA configuration
+# (High Availability); empty = library names only, found by KEA itself
+# $SAURON_KEA_HOOKS_DIR = '';
+
 # set to enable named.conf validation from sauron
 # $SAURON_NAMED_CHK_PROG = '/usr/sbin/named-checkconf';
 # $SAURON_NAMED_CHK_ARGS = '';
@@ -82,16 +98,28 @@ $DB_PASSWORD = "bar";
 # $SAURON_REMOVE_EXPIRED_DELAY = 30;
 
 # default method for encrypting passwords:
-#        0 = simple MD5 based hash with salt
-#        1 = standard Unix crypt
+#        0 = simple MD5 based hash with salt (weak, compatibility only)
+#        1 = standard Unix (DES) crypt (weak, only 8 characters count;
+#            compatibility only)
+#        2 = (default) SHA-512 crypt with many rounds; older MD5, DES and
+#            SHA-512 hashes with fewer rounds are replaced by a new one at
+#            the next successful web login
 #
-# $SAURON_PWD_MODE = 1;
+# $SAURON_PWD_MODE = 2;
 
 # control how strict domain name validation rules to use:
 #	0 = allow only fully compliant names
 #       1 = ame as mode 1 except allow use of '_' character in names
 #
 # $SAURON_DNSNAME_CHECK_MODE = 0;
+
+# limits for the TTL of a host record in the web UI (seconds), for all
+# users including superusers; an empty TTL uses the zone's default.
+# Defaults: at least one minute (allows e.g. 300 or 60 before a migration,
+# catches 0 and typos), at most one day.
+#
+# $TTL_MIN_SEC = 60;
+# $TTL_MAX_SEC = 86400;
 
 # User authentication mode:
 #    0 = (default) Uses internal authentication, authenticates agains
@@ -102,8 +130,10 @@ $DB_PASSWORD = "bar";
 #
 # $SAURON_AUTH_MODE = 0;
 
-# External authentication command/script.
-# This script should read one line from STDIN that contains username
+# External authentication program: the absolute path of an executable
+# file (a relative path is taken from the web server's current directory).
+# It is run directly, without a shell and without arguments.
+# It should read one line from STDIN that contains username
 # and password separated by whitespace and return: 
 #   0 = successful authnentication
 #   <nonzero> = failed (wrong password)
@@ -120,6 +150,20 @@ $DB_PASSWORD = "bar";
 # idle timeout for user sessions (in seconds)
 # $SAURON_USER_TIMEOUT = 3600;
 
+# limit on password guessing (web login with internal authentication or
+# SAURON_AUTH_PROG): at most SAURON_LOGIN_MAX_FAILURES failed logins of one
+# user from one address and at most SAURON_LOGIN_MAX_FAILURES_ADDR failed
+# logins from one address (any user) in SAURON_LOGIN_FAILURE_WINDOW
+# seconds; further logins from that address are refused until older
+# failures leave the window. 0 turns the limit off. The address is
+# REMOTE_ADDR: behind a reverse proxy (all users from one address) set
+# SAURON_LOGIN_MAX_FAILURES_ADDR to 0 or high enough. Needs the table
+# login_failures (sql/dbconvert_1.7to1.8); without it the error is logged
+# and logins are not limited.
+# $SAURON_LOGIN_MAX_FAILURES = 5;
+# $SAURON_LOGIN_MAX_FAILURES_ADDR = 20;
+# $SAURON_LOGIN_FAILURE_WINDOW = 900;
+
 # authorization level needed to see vlan info in web interface
 # $ALEVEL_VLANS = 5;
 
@@ -129,8 +173,8 @@ $DB_PASSWORD = "bar";
 # authorization level needed to see host history
 # $ALEVEL_HISTORY = 1;
 
-# specify charset for CGI interface (default is iso-8859-1)
-# $SAURON_CHARSET = 'iso-8859-15';
+# specify charset for CGI interface (default is utf-8)
+# $SAURON_CHARSET = 'utf-8';
 
 # Set this to 1 to enable secure cookies. Note, this may cause problems
 # with some broken browsers, so it's not enabled by default.
@@ -178,9 +222,6 @@ $DB_PASSWORD = "bar";
 #  1 = zone read (write) access is not inherited from server privileges
 #      (user sees only zones she has explicitly given read (write) access)
 # $SAURON_PRIVILEGE_MODE = 1
-
-# set 1 to use hardcoded DTD instead the one genereated by CGI module
-# $SAURON_DTD_HACK = 0;
 
 # Set this to change behaviour of HINFO edit fields (for hosts):
 #    1 = Allow empty values (last in the drop-down list)
@@ -237,6 +278,15 @@ $DB_PASSWORD = "bar";
 
 #$SAURON_TOPMENU_BGCOLOR="#002d5f"; # default: #002d5f
 #$SAURON_TOPMENU_FONTCOLOR="white"; # default: white
+
+# Short label identifying the running environment (e.g. PROD, STAGING,
+# DEV). When set it is shown next to the Sauron title and is exposed to
+# CSS as --s-env-name. Combine with $SAURON_TOPMENU_BGCOLOR to give each
+# environment a distinct top bar; reduces the chance of editing the
+# wrong instance by mistake.
+#$SAURON_ENV_NAME = "PROD";    # production deployment
+#$SAURON_ENV_NAME = "STAGING"; # paired with e.g. $SAURON_TOPMENU_BGCOLOR="#7d3c98"
+#$SAURON_ENV_NAME = "DEV";     # paired with e.g. $SAURON_TOPMENU_BGCOLOR="#0d6efd"
 
 # $LOOPBACK_NET = "127.0.0.0/24";
 # $LOOPBACK_ZONE = "loopback.";
