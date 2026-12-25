@@ -20,6 +20,7 @@ our $SAURON_DNSNAME_CHECK_LEVEL = 0;
 our %perms = (alevel => 0);
 
 use NetAddr::IP;
+use MIME::Base64;
 use Sauron::CGI::Hosts;
 use Sauron::CGI::Approvals;
 
@@ -67,6 +68,32 @@ $needed = undef;
 $added = 0;
 is(Sauron::CGI::Hosts::restricted_add_host($rec), 42,
    'no approval needed: the record is added');
+
+# the justification form sent: the check fails before the request is made
+{
+    no warnings qw(redefine prototype once);
+    my $submitted = 0;
+    my $payload = Sauron::Approval::approval_serialize({
+        zoneid => 5, operation => 'M', host_type => 1, domain => 'www',
+        host_id => 7,
+        change_data => Sauron::Approval::approval_serialize({ id => 7 }) });
+    my %param = (approval_payload => MIME::Base64::encode_base64($payload, ''),
+                 approval_sig => 'sig', approval_reason => 'needed');
+    local *Sauron::CGI::Hosts::param = sub { return $param{$_[0]}; };
+    local *Sauron::CGI::Hosts::approval_payload_signature = sub { 'sig' };
+    local *Sauron::CGI::Hosts::submit_change_request =
+        sub { $submitted++; return 99; };
+    local *Sauron::CGI::Hosts::get_user = sub { return 0; };
+
+    $needed = -1;
+    @alerts = ();
+    is(Sauron::CGI::Hosts::_submit_pending_approval_request({ zoneid => 5,
+                                                              uid => 2 }),
+       1, 'justification sent, check failed: no request');
+    is($submitted, 0, '... submit_change_request() not called');
+    like($alerts[0] // '', qr/Cannot check whether the change needs approval/,
+         '... the user is told');
+}
 
 # a rule with an invalid regexp is not saved
 sub rule_err { Sauron::CGI::Approvals::_rule_regexp_error({ @_ }) }
