@@ -42,10 +42,14 @@ my %policies = (
 	}
 );
 
+my $fail;	# a query matching it fails
+
 no warnings qw(redefine prototype);
+*Sauron::Approval::write2log = sub { };
 *Sauron::Approval::db_query = sub {
 	my ($sql, $aref, @params) = @_;
 	@$aref = ();
+	return -1 if (defined $fail && $sql =~ $fail);
 
 	if ($sql =~ /FROM approval_policies/) {
 		my $zone_id = $params[0];
@@ -77,5 +81,24 @@ is(check_approval_needed(1, 'A', 2, 'www.example'), 1, 'OR policy matches regexp
 is(check_approval_needed(1, 'M', 1, 'api.example'), 2, 'AND policy matches all rules');
 ok(!defined check_approval_needed(1, 'M', 1, 'www.example'), 'AND policy fails without all matches');
 ok(!defined check_approval_needed(1, 'M', 1, 'mail.example'), 'on_modify disabled policy ignored');
+
+# a failed query: the change must not be made without approval
+$fail = qr/FROM approval_policies/;
+is(check_approval_needed(1, 'A', 2, 'other.example'), -1, 'policies not read: -1');
+$fail = qr/FROM approval_rules/;
+is(check_approval_needed(1, 'A', 2, 'other.example'), -1, 'rules not read: -1');
+$fail = undef;
+ok(!defined check_approval_needed(1, 'A', 2, 'other.example'), 'no rule matches');
+
+is(check_approval_needed(1, 'A', 2, 'WWW.example'), 1,
+   'domain names match case-insensitively');
+
+# an invalid regexp needs approval
+$policies{3}{rules} = [ { record_types => '', domain_regexp => '(' } ];
+is(check_approval_needed(1, 'A', 2, 'other.example'), 3,
+   'invalid domain regexp: approval needed');
+$policies{3}{rules} = [ { record_types => 're:(', domain_regexp => '' } ];
+is(check_approval_needed(1, 'A', 2, 'other.example'), 3,
+   'invalid record type regexp: approval needed');
 
 done_testing();

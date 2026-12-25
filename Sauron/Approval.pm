@@ -79,7 +79,13 @@ my %host_type_aliases = (
 
 
 # check_approval_needed(zone_id, operation, host_type, domain)
-#   Returns policy_id if approval is needed, undef otherwise.
+#   Returns policy_id if approval is needed, undef otherwise, and -1
+#   when the policies or rules cannot be read (the change must not be
+#   made then). A rule with an invalid regexp matches: approval is
+#   needed rather than skipped. Domain names match case-insensitively.
+#   (Placeholders '?': the check runs with both database backends, as
+#   host changes in the web UI depend on it; submitting a request needs
+#   the DBI backend, see submit_change_request().)
 sub check_approval_needed {
 	my ($zone_id, $operation, $host_type, $domain) = @_;
 	my ($flag_col, @pols, @rules);
@@ -92,16 +98,22 @@ sub check_approval_needed {
 		     $operation eq 'M' ? 'on_modify' :
 		     'on_delete');
 
-	db_query("SELECT id, match_mode FROM approval_policies " .
-		 "WHERE zone_id = \$1 AND active = true AND $flag_col = true",
-		 \@pols, $zone_id);
+	if (db_query("SELECT id, match_mode FROM approval_policies " .
+		     "WHERE zone_id = ? AND active = true AND $flag_col = true " .
+		     "ORDER BY id", \@pols, $zone_id) < 0) {
+		write2log("approval: cannot read the policies of zone $zone_id");
+		return -1;
+	}
 
 	for $i (0..$#pols) {
 		my ($policy_id, $match_mode) = @{$pols[$i]};
 		my @r; my $rmatch; my $match_count = 0; my $rule_count = 0;
 
-		db_query("SELECT record_types, domain_regexp FROM approval_rules " .
-			 "WHERE policy_id = \$1", \@r, $policy_id);
+		if (db_query("SELECT record_types, domain_regexp FROM approval_rules " .
+			     "WHERE policy_id = ?", \@r, $policy_id) < 0) {
+			write2log("approval: cannot read the rules of policy $policy_id");
+			return -1;
+		}
 		$rule_count = scalar @r;
 
 		if ($rule_count == 0) {
@@ -132,6 +144,8 @@ sub check_approval_needed {
 						};
 						if ($@) {
 							write2log("approval: invalid record_types regexp '$tre' for policy $policy_id");
+							# needs approval rather than none
+							$types_ok = 1;
 						}
 						last if ($types_ok);
 						next;
@@ -146,11 +160,12 @@ sub check_approval_needed {
 			if (defined $re && $re ne '') {
 				$re_ok = 0;
 				eval {
-					$re_ok = ($domain =~ /$re/) ? 1 : 0;
+					$re_ok = ($domain =~ /$re/i) ? 1 : 0;
 				};
 				if ($@) {
 					write2log("approval: invalid regexp '$re' for policy $policy_id");
-					$re_ok = 0;
+					# needs approval rather than none
+					$re_ok = 1;
 				}
 			}
 
@@ -179,6 +194,15 @@ sub submit_change_request {
 
 	return undef unless ($zone_id > 0 && $requestor_id > 0);
 	return undef unless ($operation =~ /^[AMD]$/);
+	# -1 from check_approval_needed(): not "no policy"
+	return undef if (defined $policy_id && $policy_id < 0);
+	# the approval workflow needs the DBI backend (DB-DBI.pm): the
+	# deprecated Pg one (DB-Pg.pm) has no db_lastid() nor '$1'
+	# placeholders; the change is refused rather than left half done
+	unless (defined &db_lastid) {
+		write2log("approval: not supported with the Pg database backend");
+		return undef;
+	}
 
 	$change_data = approval_serialize($change_data_ref);
 	$original_data = approval_serialize($original_data_ref) if ($original_data_ref);
@@ -1319,7 +1343,6 @@ sub _send_approval_email {
 			$record_type_text = _host_type_to_text($record_type);
 		}
 	}
-
 	$op_text = _operation_code_to_text($operation);
 	$base_url = $main::SAURON_BASE_URL || '';
 	# Web-based approval: link directly to request page in sauron.cgi

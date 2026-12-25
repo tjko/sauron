@@ -1,5 +1,17 @@
 0.9.0 (beta)
 
+	- Approval workflow: a change that needs approval was made without
+	  it when the approval policies or rules of the zone could not be
+	  read (a database error counted as "no policy applies"), or when
+	  a rule had an invalid regexp. The change is now refused with a
+	  message when the check fails, a rule with an invalid regexp
+	  matches (the change needs approval), and such a rule can no
+	  longer be saved. Domain names match the rules case-insensitively
+	  (WWW.lab matched no '^www\.' rule). The approval workflow needs
+	  the DBI database backend: with the deprecated Pg backend
+	  (--with-Pg) a change that needs approval is refused (it was made
+	  without approval), other changes work as before [svamberg]
+
 	- Approval workflow: a change was applied with no (or not all)
 	  approvals when its policy had levels but no level 1 (levels
 	  numbered from 2, or level 1 deleted), when reading the levels

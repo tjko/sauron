@@ -1078,9 +1078,36 @@ sub get_rule {
   return 0;
 }
 
+# _rule_regexp_error(rec) -> message or ''
+# An approval rule with an invalid regexp would need approval for every
+# change (check_approval_needed()): refuse to save it. Some patterns
+# compile and fail only when matched ((?R), an unknown \p{...}), so the
+# regexp is also matched as check_approval_needed() does (a sample name;
+# an error reached only by other names is not found).
+sub _rule_regexp_error {
+  my ($rec) = @_;
+  my $re = $rec->{domain_regexp};
+  return "Invalid domain regexp" .
+         ($@ =~ /^(.*?) at /s ? ": $1" : '')
+    if (defined $re && $re ne '' &&
+        !eval { my $m = ('www.example.com' =~ /$re/i); 1 });
+  foreach my $t (split(/\s*,\s*/, $rec->{record_types} // '')) {
+    next unless ($t =~ /^re:(.+)$/i);
+    my $tre = $1;
+    return "Invalid record types regexp '$t'" .
+           ($@ =~ /^(.*?) at /s ? ": $1" : '')
+      unless (eval { my $m = ('HOST' =~ /$tre/i); 1 });
+  }
+  return '';
+}
+
 sub add_rule {
   my ($rec) = @_;
   my $user = _audit_user();
+  if (my $err = _rule_regexp_error($rec)) {
+    alert1($err);
+    return -1;
+  }
   my $policy_id = int($rec->{policy_id});
   $policy_id = int(scalar param('policy_id')) unless ($policy_id > 0);
   $policy_id = int(scalar param('add_rule_policy_id')) unless ($policy_id > 0);
@@ -1103,6 +1130,10 @@ sub update_rule {
   my ($rec) = @_;
   return -1 unless (_may_admin_policy($POLICY_OF_RULE, $rec->{id}));
   my $user = _audit_user();
+  if (my $err = _rule_regexp_error($rec)) {
+    alert1($err);
+    return -1;
+  }
 
   return db_exec("UPDATE approval_rules SET " .
                  "record_types=" . db_encode_str($rec->{record_types}) . ", " .
